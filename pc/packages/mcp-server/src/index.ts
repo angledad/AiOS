@@ -1,9 +1,14 @@
 #!/usr/bin/env node
-import { AiOSBridge } from "@aios/bridge-core";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { AiOSBridge, serveLocalTipaEphemerally } from "@aios/bridge-core";
 import { WebMonitorServer } from "@aios/web-monitor";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_TIPA_PATH = path.resolve(__dirname, "../../../../ios/build/AiOS.tipa");
 
 const bridge = new AiOSBridge();
 bridge.startBackgroundDiscovery();
@@ -25,7 +30,7 @@ if (process.env.AIOS_DISABLE_WEB !== "1") {
 
 const server = new McpServer({
   name: "aios-iphone-controller",
-  version: "0.1.0",
+  version: "0.2.0",
 });
 
 function jsonText(obj: unknown) {
@@ -116,6 +121,7 @@ server.tool(
                 foregroundApp: res.foregroundApp || "SpringBoard",
                 locked: res.locked,
                 ocrCount: res.ocr.length,
+                ocrError: res.ocrError,
                 ocr: res.ocr,
               },
               null,
@@ -409,6 +415,343 @@ server.tool(
     try {
       await bridge.setEmergencyStop(stopped, "mcp");
       return jsonText({ ok: true, emergencyStopped: stopped });
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+// --- M2 Unsandboxed Filesystem, Data, Photos, System & TrollStore Self-Update Tools ---
+
+server.tool(
+  "iphone_fs_list",
+  "List files and directories anywhere on the iPhone filesystem (works silently even when screen is locked).",
+  {
+    path: z.string().optional().default("/var/mobile"),
+    recursive: z.boolean().optional().default(false),
+    limit: z.number().int().min(1).max(2000).optional().default(200),
+  },
+  async ({ path: remotePath, recursive, limit }) => {
+    try {
+      const res = await bridge.fsList({ path: remotePath, recursive, limit });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_fs_read",
+  "Read a file on the iPhone as UTF-8 text or base64 (works silently even when locked).",
+  {
+    path: z.string().min(1),
+    encoding: z.enum(["utf8", "base64"]).optional().default("utf8"),
+    offset: z.number().int().min(0).optional().default(0),
+    maxBytes: z.number().int().min(1).max(16 * 1024 * 1024).optional().default(256 * 1024),
+  },
+  async ({ path: remotePath, encoding, offset, maxBytes }) => {
+    try {
+      const res = await bridge.fsRead({ path: remotePath, encoding, offset, maxBytes });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_fs_write",
+  "Write or append text/base64 content to a file on the iPhone (subject to guardrail confirmation).",
+  {
+    path: z.string().min(1),
+    content: z.string(),
+    encoding: z.enum(["utf8", "base64"]).optional().default("utf8"),
+    append: z.boolean().optional().default(false),
+    createDirs: z.boolean().optional().default(true),
+  },
+  async ({ path: remotePath, content, encoding, append, createDirs }) => {
+    try {
+      const res = await bridge.fsWrite({ path: remotePath, content, encoding, append, createDirs, source: "mcp" });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_fs_delete",
+  "Delete a file or directory on the iPhone (subject to guardrail confirmation; critical system roots are always protected).",
+  {
+    path: z.string().min(1),
+  },
+  async ({ path: remotePath }) => {
+    try {
+      const res = await bridge.fsDelete(remotePath, "mcp");
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_fs_move",
+  "Move or rename a file/directory on the iPhone (subject to guardrail confirmation).",
+  {
+    from: z.string().min(1),
+    to: z.string().min(1),
+    overwrite: z.boolean().optional().default(false),
+  },
+  async ({ from, to, overwrite }) => {
+    try {
+      const res = await bridge.fsMove({ from, to, overwrite, source: "mcp" });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_fs_pull",
+  "Download any file from the iPhone to a local Windows path (supports chunked transfer for large files).",
+  {
+    remotePath: z.string().min(1),
+    localPath: z.string().min(1),
+  },
+  async ({ remotePath, localPath }) => {
+    try {
+      const res = await bridge.fsPull(remotePath, localPath);
+      return jsonText({ ok: true, ...res });
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_fs_push",
+  "Upload a local Windows file to the iPhone (subject to guardrail confirmation).",
+  {
+    localPath: z.string().min(1),
+    remotePath: z.string().min(1),
+  },
+  async ({ localPath, remotePath }) => {
+    try {
+      const res = await bridge.fsPush(localPath, remotePath, "mcp");
+      return jsonText({ ok: true, ...res });
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_plist_read",
+  "Parse an XML or binary iOS .plist file into JSON.",
+  {
+    path: z.string().min(1),
+  },
+  async ({ path: remotePath }) => {
+    try {
+      const res = await bridge.plistRead(remotePath);
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_sqlite_query",
+  "Run a read-only SQLite SELECT/PRAGMA query against any accessible .sqlite/.db file on the iPhone.",
+  {
+    path: z.string().min(1),
+    sql: z.string().min(1),
+    maxRows: z.number().int().min(1).max(1000).optional().default(200),
+  },
+  async ({ path: remotePath, sql, maxRows }) => {
+    try {
+      const res = await bridge.sqliteQuery({ path: remotePath, sql, maxRows });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_photos_list",
+  "List recent camera roll photos/videos directly from iPhone DCIM (newest first; works even while locked).",
+  {
+    limit: z.number().int().min(1).max(200).optional().default(20),
+    mediaType: z.enum(["all", "image", "video"]).optional().default("all"),
+  },
+  async ({ limit, mediaType }) => {
+    try {
+      const res = await bridge.photosList(limit, mediaType);
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_photos_pull",
+  "Fetch a photo from the iPhone (auto-converting HEIC to JPEG) for inline viewing and/or saving to Windows.",
+  {
+    path: z.string().min(1).describe("Full iPhone path returned by iphone_photos_list"),
+    maxWidth: z.number().int().min(200).max(4096).optional().default(1280),
+    quality: z.number().min(0.2).max(1.0).optional().default(0.85),
+    saveToLocalPath: z.string().optional().describe("Optional Windows path to save the pulled image"),
+    returnImage: z.boolean().optional().default(true).describe("Include the image inline in tool output"),
+  },
+  async ({ path: remotePath, maxWidth, quality, saveToLocalPath, returnImage }) => {
+    try {
+      const res = await bridge.photosPull({
+        path: remotePath,
+        maxWidth,
+        quality,
+        convertToJpg: true,
+        saveToLocalPath,
+      });
+      const content: Array<
+        | { type: "text"; text: string }
+        | { type: "image"; data: string; mimeType: string }
+      > = [];
+      if (returnImage && res.mimeType.startsWith("image/")) {
+        content.push({ type: "image", data: res.dataBase64, mimeType: res.mimeType });
+      }
+      content.push({
+        type: "text",
+        text: JSON.stringify(
+          {
+            ok: true,
+            path: res.path,
+            mimeType: res.mimeType,
+            width: res.width,
+            height: res.height,
+            size: res.size,
+            savedLocalPath: res.savedLocalPath,
+          },
+          null,
+          2,
+        ),
+      });
+      return { content };
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_photos_save",
+  "Send a local Windows image file to the iPhone Photos library (falls back to /var/mobile/Media/Downloads if Photos permission is unavailable).",
+  {
+    localPath: z.string().min(1),
+    filename: z.string().optional(),
+  },
+  async ({ localPath, filename }) => {
+    try {
+      const res = await bridge.photosSave({ localPath, filename, source: "mcp" });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_open_url",
+  "Open any URL or iOS URL scheme (https://, shortcuts://, weixin://, prefs:root=..., apple-magnifier://) via LaunchServices.",
+  {
+    url: z.string().min(1),
+  },
+  async ({ url }) => {
+    try {
+      const res = await bridge.openUrl(url, "mcp");
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_run_shortcut",
+  "Trigger an Apple Shortcut on the iPhone by name with optional text input.",
+  {
+    name: z.string().min(1),
+    input: z.string().optional(),
+  },
+  async ({ name, input }) => {
+    try {
+      const res = await bridge.runShortcut(name, input, "mcp");
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_processes",
+  "List running iOS processes via Darwin sysctl.",
+  {
+    filter: z.string().optional().describe("Optional substring filter on process name"),
+    limit: z.number().int().min(1).max(1000).optional().default(150),
+  },
+  async ({ filter, limit }) => {
+    try {
+      const processes = await bridge.listProcesses(filter, limit);
+      return jsonText({ count: processes.length, processes });
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_update_app",
+  "Serve a local AiOS.tipa briefly over LAN and trigger TrollStore's native install/upgrade sheet (apple-magnifier://install?url=...) on the iPhone.",
+  {
+    tipaPath: z.string().optional().describe("Path to local .tipa file (defaults to ios/build/AiOS.tipa)"),
+    ttlSeconds: z.number().int().min(30).max(600).optional().default(180),
+  },
+  async ({ tipaPath, ttlSeconds }) => {
+    try {
+      const pkgPath = tipaPath || DEFAULT_TIPA_PATH;
+      const cfg = bridge.getConfig();
+      const srv = await serveLocalTipaEphemerally(pkgPath, {
+        targetIphoneHost: cfg.host,
+        ttlMs: ttlSeconds * 1000,
+      });
+      await bridge.triggerTrollStoreInstall(srv.downloadUrl);
+      return jsonText({
+        ok: true,
+        downloadUrl: srv.downloadUrl,
+        filePath: srv.filePath,
+        fileSize: srv.fileSize,
+        note: "TrollStore install sheet triggered on iPhone. After installation completes, call iphone_restart_daemon to activate the new daemon binary.",
+      });
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_restart_daemon",
+  "Restart aios-daemon in-place on the iPhone to pick up a freshly installed AiOS.tipa upgrade without losing pairing.",
+  {},
+  async () => {
+    try {
+      const res = await bridge.restartDaemon();
+      return jsonText(res);
     } catch (err) {
       return errorResult(err);
     }

@@ -1,6 +1,7 @@
 #import "AiOSHTTPServer.h"
 #import "AiOSAppControl.h"
 #import "AiOSConfig.h"
+#import "AiOSDataEngine.h"
 #import "AiOSHIDInput.h"
 #import "AiOSScreenCapture.h"
 #import "AiOSVisionOCR.h"
@@ -9,7 +10,7 @@
 #import <sys/socket.h>
 #import <unistd.h>
 
-static NSUInteger const kAiOSMaxBodyBytes = 8 * 1024 * 1024;
+static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
 
 @interface AiOSHTTPServer () <NSNetServiceDelegate>
 @property (nonatomic, assign) uint16_t port;
@@ -420,8 +421,12 @@ static NSUInteger const kAiOSMaxBodyBytes = 8 * 1024 * 1024;
         }
 
         NSArray<NSDictionary *> *ocrItems = @[];
+        NSString *ocrError = nil;
         if (wantOCR || wantAnnotated) {
-            ocrItems = [[AiOSVisionOCR sharedOCR] recognizeTextInImage:img logicalSize:logicalSize accurate:YES];
+            ocrItems = [[AiOSVisionOCR sharedOCR] recognizeTextInImage:img
+                                                           logicalSize:logicalSize
+                                                              accurate:YES
+                                                              outError:&ocrError];
         }
 
         NSData *jpeg = nil;
@@ -442,7 +447,7 @@ static NSUInteger const kAiOSMaxBodyBytes = 8 * 1024 * 1024;
             return;
         }
 
-        [self sendJSON:@{
+        NSMutableDictionary *respObj = [@{
             @"ok": @YES,
             @"mimeType": @"image/jpeg",
             @"imageBase64": [jpeg base64EncodedStringWithOptions:0],
@@ -451,7 +456,11 @@ static NSUInteger const kAiOSMaxBodyBytes = 8 * 1024 * 1024;
             @"foregroundApp": [appCtrl foregroundAppBundleId] ?: @"",
             @"locked": @([appCtrl isScreenLocked:NULL]),
             @"ocr": ocrItems,
-        } status:200 fd:fd];
+        } mutableCopy];
+        if (ocrError.length > 0) {
+            respObj[@"ocrError"] = ocrError;
+        }
+        [self sendJSON:respObj status:200 fd:fd];
         return;
     }
 
@@ -464,16 +473,22 @@ static NSUInteger const kAiOSMaxBodyBytes = 8 * 1024 * 1024;
             return;
         }
         CGSize logicalSize = [AiOSHIDInput sharedInput].logicalScreenSize;
+        NSString *ocrError = nil;
         NSArray<NSDictionary *> *items = [[AiOSVisionOCR sharedOCR] recognizeTextInImage:img
                                                                              logicalSize:logicalSize
-                                                                                 accurate:accurate];
+                                                                                accurate:accurate
+                                                                                outError:&ocrError];
         CGImageRelease(img);
-        [self sendJSON:@{
+        NSMutableDictionary *respObj = [@{
             @"ok": @YES,
             @"logicalWidth": @(logicalSize.width),
             @"logicalHeight": @(logicalSize.height),
             @"items": items,
-        } status:200 fd:fd];
+        } mutableCopy];
+        if (ocrError.length > 0) {
+            respObj[@"ocrError"] = ocrError;
+        }
+        [self sendJSON:respObj status:200 fd:fd];
         return;
     }
 
@@ -492,6 +507,108 @@ static NSUInteger const kAiOSMaxBodyBytes = 8 * 1024 * 1024;
         NSDictionary *json = [self parseJSONBody:body];
         [appCtrl postNotificationTitle:json[@"title"] ?: @"AiOS" body:json[@"body"] ?: @""];
         [self sendJSON:@{@"ok": @YES} status:200 fd:fd];
+        return;
+    }
+
+    // --- M2 Read-Only Data & System Endpoints (work silently even while locked) ---
+    AiOSDataEngine *dataEng = [AiOSDataEngine sharedEngine];
+
+    if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/fs/list"]) {
+        NSString *p = query[@"path"] ?: @"/var/mobile";
+        BOOL recursive = [query[@"recursive"] isEqualToString:@"1"] || [query[@"recursive"] isEqualToString:@"true"];
+        NSUInteger limit = query[@"limit"].length > 0 ? (NSUInteger)[query[@"limit"] integerValue] : 500;
+        NSError *err = nil;
+        NSDictionary *res = [dataEng listDirectoryAtPath:p recursive:recursive limit:limit error:&err];
+        if (!res) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"list_failed"} status:(err.code == 404 ? 404 : 500) fd:fd];
+            return;
+        }
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/fs/stat"]) {
+        NSError *err = nil;
+        NSDictionary *res = [dataEng statPath:query[@"path"] ?: @"" error:&err];
+        if (!res) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"stat_failed"} status:404 fd:fd];
+            return;
+        }
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/fs/read"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *p = [json[@"path"] isKindOfClass:[NSString class]] ? json[@"path"] : @"";
+        NSString *enc = [json[@"encoding"] isKindOfClass:[NSString class]] ? json[@"encoding"] : @"utf8";
+        unsigned long long offset = [json[@"offset"] unsignedLongLongValue];
+        NSUInteger maxBytes = json[@"maxBytes"] ? (NSUInteger)[json[@"maxBytes"] integerValue] : (4 * 1024 * 1024);
+        NSError *err = nil;
+        NSDictionary *res = [dataEng readFileAtPath:p encoding:enc offset:offset maxBytes:maxBytes error:&err];
+        if (!res) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"read_failed"} status:(int)(err.code >= 400 && err.code < 600 ? err.code : 500) fd:fd];
+            return;
+        }
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/plist/read"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *p = [json[@"path"] isKindOfClass:[NSString class]] ? json[@"path"] : @"";
+        NSError *err = nil;
+        NSDictionary *res = [dataEng readPlistAtPath:p error:&err];
+        if (!res) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"plist_read_failed"} status:400 fd:fd];
+            return;
+        }
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/sqlite/query"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *p = [json[@"path"] isKindOfClass:[NSString class]] ? json[@"path"] : @"";
+        NSString *sql = [json[@"sql"] isKindOfClass:[NSString class]] ? json[@"sql"] : @"";
+        NSUInteger maxRows = json[@"maxRows"] ? (NSUInteger)[json[@"maxRows"] integerValue] : 200;
+        NSError *err = nil;
+        NSDictionary *res = [dataEng querySQLiteAtPath:p sql:sql maxRows:maxRows error:&err];
+        if (!res) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"sqlite_query_failed"} status:(int)(err.code >= 400 && err.code < 600 ? err.code : 400) fd:fd];
+            return;
+        }
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/photos"]) {
+        NSUInteger limit = query[@"limit"].length > 0 ? (NSUInteger)[query[@"limit"] integerValue] : 30;
+        NSDictionary *res = [dataEng listPhotosWithLimit:limit mediaType:query[@"mediaType"]];
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/photos/pull"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *p = [json[@"path"] isKindOfClass:[NSString class]] ? json[@"path"] : @"";
+        NSInteger maxWidth = json[@"maxWidth"] ? [json[@"maxWidth"] integerValue] : 1600;
+        double quality = json[@"quality"] ? [json[@"quality"] doubleValue] : 0.85;
+        BOOL convert = json[@"convertToJpg"] ? [json[@"convertToJpg"] boolValue] : YES;
+        NSError *err = nil;
+        NSDictionary *res = [dataEng pullPhotoAtPath:p maxWidth:maxWidth quality:quality convertToJpg:convert error:&err];
+        if (!res) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"photo_pull_failed"} status:(int)(err.code >= 400 && err.code < 600 ? err.code : 500) fd:fd];
+            return;
+        }
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/processes"]) {
+        NSUInteger limit = query[@"limit"].length > 0 ? (NSUInteger)[query[@"limit"] integerValue] : 250;
+        NSArray *procs = [appCtrl listProcessesWithFilter:query[@"filter"] limit:limit];
+        [self sendJSON:@{@"ok": @YES, @"count": @(procs.count), @"processes": procs} status:200 fd:fd];
         return;
     }
 
@@ -643,6 +760,121 @@ static NSUInteger const kAiOSMaxBodyBytes = 8 * 1024 * 1024;
         BOOL ok = [hid wakeDisplay];
         [cfg recordAction:@"wake" detail:@"Display wake pulse" status:(ok ? @"ok" : @"error")];
         [self sendJSON:@{@"ok": @(ok)} status:200 fd:fd];
+        return;
+    }
+
+    // --- M2 Mutating Filesystem, Photos, URL Scheme, Shortcut & Self-Update Endpoints ---
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/fs/write"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *p = [json[@"path"] isKindOfClass:[NSString class]] ? json[@"path"] : @"";
+        NSString *content = [json[@"content"] isKindOfClass:[NSString class]] ? json[@"content"] : @"";
+        NSString *enc = [json[@"encoding"] isKindOfClass:[NSString class]] ? json[@"encoding"] : @"utf8";
+        BOOL append = [json[@"append"] boolValue];
+        BOOL createDirs = json[@"createDirs"] ? [json[@"createDirs"] boolValue] : YES;
+        NSError *err = nil;
+        NSDictionary *res = [dataEng writeFileAtPath:p content:content encoding:enc append:append createDirs:createDirs error:&err];
+        if (!res) {
+            [cfg recordAction:@"fs_write" detail:p status:@"error"];
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"write_failed"} status:500 fd:fd];
+            return;
+        }
+        [cfg recordAction:@"fs_write" detail:[NSString stringWithFormat:@"%@ (%@ bytes)", p, res[@"bytesWritten"]] status:@"ok"];
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/fs/delete"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *p = [json[@"path"] isKindOfClass:[NSString class]] ? json[@"path"] : @"";
+        NSError *err = nil;
+        BOOL ok = [dataEng deletePath:p error:&err];
+        [cfg recordAction:@"fs_delete" detail:p status:(ok ? @"ok" : @"error")];
+        if (!ok) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"delete_failed"} status:(int)(err.code == 403 ? 403 : 500) fd:fd];
+            return;
+        }
+        [self sendJSON:@{@"ok": @YES, @"path": p} status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/fs/move"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *from = [json[@"from"] isKindOfClass:[NSString class]] ? json[@"from"] : @"";
+        NSString *to = [json[@"to"] isKindOfClass:[NSString class]] ? json[@"to"] : @"";
+        BOOL overwrite = [json[@"overwrite"] boolValue];
+        NSError *err = nil;
+        BOOL ok = [dataEng moveFromPath:from toPath:to overwrite:overwrite error:&err];
+        [cfg recordAction:@"fs_move" detail:[NSString stringWithFormat:@"%@ -> %@", from, to] status:(ok ? @"ok" : @"error")];
+        if (!ok) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"move_failed"} status:500 fd:fd];
+            return;
+        }
+        [self sendJSON:@{@"ok": @YES, @"from": from, @"to": to} status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/photos/save"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *b64 = [json[@"dataBase64"] isKindOfClass:[NSString class]] ? json[@"dataBase64"] : @"";
+        NSString *filename = [json[@"filename"] isKindOfClass:[NSString class]] ? json[@"filename"] : nil;
+        NSError *err = nil;
+        NSDictionary *res = [dataEng savePhotoBase64:b64 filename:filename error:&err];
+        if (!res) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"photo_save_failed"} status:500 fd:fd];
+            return;
+        }
+        [cfg recordAction:@"photos_save" detail:res[@"destination"] ?: @"saved" status:@"ok"];
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/open-url"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *urlStr = [json[@"url"] isKindOfClass:[NSString class]] ? json[@"url"] : @"";
+        NSError *err = nil;
+        BOOL ok = [appCtrl openURLString:urlStr error:&err];
+        [cfg recordAction:@"open_url" detail:urlStr status:(ok ? @"ok" : @"error")];
+        if (!ok) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"open_url_failed"} status:500 fd:fd];
+            return;
+        }
+        [self sendJSON:@{@"ok": @YES, @"url": urlStr} status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/shortcut/run"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *name = [json[@"name"] isKindOfClass:[NSString class]] ? json[@"name"] : @"";
+        NSString *input = [json[@"input"] isKindOfClass:[NSString class]] ? json[@"input"] : nil;
+        NSError *err = nil;
+        BOOL ok = [appCtrl runShortcutNamed:name input:input error:&err];
+        [cfg recordAction:@"run_shortcut" detail:name status:(ok ? @"ok" : @"error")];
+        if (!ok) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"shortcut_failed"} status:500 fd:fd];
+            return;
+        }
+        [self sendJSON:@{@"ok": @YES, @"name": name} status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/update/install"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *pkgUrl = [json[@"url"] isKindOfClass:[NSString class]] ? json[@"url"] : @"";
+        NSError *err = nil;
+        BOOL ok = [appCtrl triggerTrollStoreInstallFromURL:pkgUrl error:&err];
+        [cfg recordAction:@"trollstore_install" detail:pkgUrl status:(ok ? @"ok" : @"error")];
+        if (!ok) {
+            [self sendJSON:@{@"error": err.localizedDescription ?: @"trollstore_install_failed"} status:500 fd:fd];
+            return;
+        }
+        [self sendJSON:@{@"ok": @YES, @"url": pkgUrl} status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/daemon/restart"]) {
+        BOOL ok = [appCtrl scheduleDaemonRestart];
+        [cfg recordAction:@"daemon_restart" detail:@"Scheduled in-place restart" status:(ok ? @"ok" : @"error")];
+        [self sendJSON:@{@"ok": @(ok), @"message": @"Daemon will restart cleanly in ~500ms"} status:(ok ? 200 : 500) fd:fd];
         return;
     }
 

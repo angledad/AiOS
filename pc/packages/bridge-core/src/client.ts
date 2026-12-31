@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
 import { BridgeConfigStore, DEFAULT_PORT } from "./config.js";
 import { DeviceDiscovery } from "./discovery.js";
 import { GuardrailEngine } from "./guardrails.js";
@@ -10,8 +12,16 @@ import type {
   CoordSpace,
   DeviceStatus,
   DiscoveredDevice,
+  FsEntry,
+  FsListResult,
+  FsReadResult,
   OcrItem,
+  PhotoPullResult,
+  PhotosListResult,
+  PlistReadResult,
+  ProcessInfo,
   ScreenshotResult,
+  SqliteQueryResult,
   TransportKind,
 } from "./types.js";
 import { UsbPortForwarder } from "./usbmuxd.js";
@@ -601,6 +611,296 @@ export class AiOSBridge extends EventEmitter {
 
   async notify(title: string, body: string): Promise<void> {
     await this.requestJson("POST", "/api/v1/notify", { title, body });
+  }
+
+  // --- M2 Filesystem, Plist, SQLite, Photos, System & Self-Update ---
+
+  async fsList(params: {
+    path?: string;
+    recursive?: boolean;
+    limit?: number;
+  }): Promise<FsListResult> {
+    const qs = new URLSearchParams({
+      path: params.path || "/var/mobile",
+      recursive: params.recursive ? "1" : "0",
+      limit: String(params.limit ?? 500),
+    });
+    const res = await this.requestJson<FsListResult>("GET", `/api/v1/fs/list?${qs.toString()}`);
+    this.logAction("mcp", "fs_list", `${res.path} (${res.count} items)`, "ok");
+    return res;
+  }
+
+  async fsStat(remotePath: string): Promise<FsEntry> {
+    const qs = new URLSearchParams({ path: remotePath });
+    return this.requestJson<FsEntry>("GET", `/api/v1/fs/stat?${qs.toString()}`);
+  }
+
+  async fsRead(params: {
+    path: string;
+    encoding?: "utf8" | "base64";
+    offset?: number;
+    maxBytes?: number;
+  }): Promise<FsReadResult> {
+    const res = await this.requestJson<FsReadResult>(
+      "POST",
+      "/api/v1/fs/read",
+      {
+        path: params.path,
+        encoding: params.encoding ?? "utf8",
+        offset: params.offset ?? 0,
+        maxBytes: params.maxBytes ?? 4 * 1024 * 1024,
+      },
+      { timeoutMs: 30_000 },
+    );
+    this.logAction("mcp", "fs_read", `${res.path} (${res.bytesRead}B)`, "ok");
+    return res;
+  }
+
+  async fsWrite(params: {
+    path: string;
+    content: string;
+    encoding?: "utf8" | "base64";
+    append?: boolean;
+    createDirs?: boolean;
+    source?: ActionLogEntry["source"];
+  }): Promise<{ ok: boolean; path: string; bytesWritten: number }> {
+    const source = params.source ?? "mcp";
+    if (source !== "web") {
+      await this.enforceGuardrail({
+        source,
+        action: "fs_write",
+        detail: `${params.path} (${params.append ? "append" : "write"})`,
+        isDestructive: true,
+      });
+    }
+    const res = await this.requestJson<{ ok: boolean; path: string; bytesWritten: number }>(
+      "POST",
+      "/api/v1/fs/write",
+      {
+        path: params.path,
+        content: params.content,
+        encoding: params.encoding ?? "utf8",
+        append: Boolean(params.append),
+        createDirs: params.createDirs ?? true,
+      },
+      { timeoutMs: 30_000 },
+    );
+    this.logAction(source, "fs_write", `${res.path} (${res.bytesWritten}B)`, "ok");
+    return res;
+  }
+
+  async fsDelete(remotePath: string, source: ActionLogEntry["source"] = "mcp"): Promise<{ ok: boolean; path: string }> {
+    if (source !== "web") {
+      await this.enforceGuardrail({
+        source,
+        action: "fs_delete",
+        detail: remotePath,
+        isDestructive: true,
+      });
+    }
+    const res = await this.requestJson<{ ok: boolean; path: string }>("POST", "/api/v1/fs/delete", {
+      path: remotePath,
+    });
+    this.logAction(source, "fs_delete", remotePath, "ok");
+    return res;
+  }
+
+  async fsMove(params: {
+    from: string;
+    to: string;
+    overwrite?: boolean;
+    source?: ActionLogEntry["source"];
+  }): Promise<{ ok: boolean; from: string; to: string }> {
+    const source = params.source ?? "mcp";
+    if (source !== "web") {
+      await this.enforceGuardrail({
+        source,
+        action: "fs_move",
+        detail: `${params.from} -> ${params.to}`,
+        isDestructive: true,
+      });
+    }
+    const res = await this.requestJson<{ ok: boolean; from: string; to: string }>("POST", "/api/v1/fs/move", {
+      from: params.from,
+      to: params.to,
+      overwrite: Boolean(params.overwrite),
+    });
+    this.logAction(source, "fs_move", `${params.from} -> ${params.to}`, "ok");
+    return res;
+  }
+
+  async fsPull(remotePath: string, localPath: string): Promise<{ remotePath: string; localPath: string; bytes: number }> {
+    fs.mkdirSync(path.dirname(localPath), { recursive: true });
+    const out = fs.createWriteStream(localPath);
+    let offset = 0;
+    const chunkSize = 4 * 1024 * 1024;
+    try {
+      while (true) {
+        const chunk = await this.fsRead({
+          path: remotePath,
+          encoding: "base64",
+          offset,
+          maxBytes: chunkSize,
+        });
+        const buf = Buffer.from(chunk.content, "base64");
+        if (buf.length > 0) {
+          out.write(buf);
+          offset += buf.length;
+        }
+        if (chunk.eof || buf.length === 0) break;
+      }
+      await new Promise<void>((resolve, reject) => {
+        out.end(() => resolve());
+        out.on("error", reject);
+      });
+    } catch (err) {
+      out.destroy();
+      throw err;
+    }
+    this.logAction("mcp", "fs_pull", `${remotePath} -> ${localPath} (${offset}B)`, "ok");
+    return { remotePath, localPath, bytes: offset };
+  }
+
+  async fsPush(
+    localPath: string,
+    remotePath: string,
+    source: ActionLogEntry["source"] = "mcp",
+  ): Promise<{ localPath: string; remotePath: string; bytes: number }> {
+    if (!fs.existsSync(localPath)) {
+      throw new Error(`Local file not found: ${localPath}`);
+    }
+    const buf = fs.readFileSync(localPath);
+    if (buf.length > 20 * 1024 * 1024) {
+      throw new Error("File exceeds 20MB single-push limit");
+    }
+    const res = await this.fsWrite({
+      path: remotePath,
+      content: buf.toString("base64"),
+      encoding: "base64",
+      append: false,
+      createDirs: true,
+      source,
+    });
+    return { localPath, remotePath: res.path, bytes: res.bytesWritten };
+  }
+
+  async plistRead(remotePath: string): Promise<PlistReadResult> {
+    const res = await this.requestJson<PlistReadResult>("POST", "/api/v1/plist/read", { path: remotePath });
+    this.logAction("mcp", "plist_read", remotePath, "ok");
+    return res;
+  }
+
+  async sqliteQuery(params: {
+    path: string;
+    sql: string;
+    maxRows?: number;
+  }): Promise<SqliteQueryResult> {
+    const res = await this.requestJson<SqliteQueryResult>("POST", "/api/v1/sqlite/query", {
+      path: params.path,
+      sql: params.sql,
+      maxRows: params.maxRows ?? 200,
+    });
+    this.logAction("mcp", "sqlite_query", `${params.path} (${res.rowCount} rows)`, "ok");
+    return res;
+  }
+
+  async photosList(limit = 30, mediaType: "all" | "image" | "video" = "all"): Promise<PhotosListResult> {
+    const qs = new URLSearchParams({ limit: String(limit), mediaType });
+    const res = await this.requestJson<PhotosListResult>("GET", `/api/v1/photos?${qs.toString()}`);
+    this.logAction("mcp", "photos_list", `${res.count}/${res.totalFound}`, "ok");
+    return res;
+  }
+
+  async photosPull(params: {
+    path: string;
+    maxWidth?: number;
+    quality?: number;
+    convertToJpg?: boolean;
+    saveToLocalPath?: string;
+  }): Promise<PhotoPullResult & { savedLocalPath?: string }> {
+    const res = await this.requestJson<PhotoPullResult>(
+      "POST",
+      "/api/v1/photos/pull",
+      {
+        path: params.path,
+        maxWidth: params.maxWidth ?? 1600,
+        quality: params.quality ?? 0.85,
+        convertToJpg: params.convertToJpg ?? true,
+      },
+      { timeoutMs: 30_000 },
+    );
+    let savedLocalPath: string | undefined;
+    if (params.saveToLocalPath) {
+      fs.mkdirSync(path.dirname(params.saveToLocalPath), { recursive: true });
+      fs.writeFileSync(params.saveToLocalPath, Buffer.from(res.dataBase64, "base64"));
+      savedLocalPath = params.saveToLocalPath;
+    }
+    this.logAction("mcp", "photos_pull", `${params.path} (${res.size}B)`, "ok");
+    return { ...res, savedLocalPath };
+  }
+
+  async photosSave(params: {
+    localPath: string;
+    filename?: string;
+    source?: ActionLogEntry["source"];
+  }): Promise<{ ok: boolean; destination: string; filename: string; photosWarning?: string }> {
+    if (!fs.existsSync(params.localPath)) {
+      throw new Error(`Local image not found: ${params.localPath}`);
+    }
+    const dataBase64 = fs.readFileSync(params.localPath).toString("base64");
+    const filename = params.filename || path.basename(params.localPath);
+    const res = await this.requestJson<{ ok: boolean; destination: string; filename: string; photosWarning?: string }>(
+      "POST",
+      "/api/v1/photos/save",
+      { dataBase64, filename },
+      { timeoutMs: 30_000 },
+    );
+    this.logAction(params.source ?? "mcp", "photos_save", `${filename} -> ${res.destination}`, "ok");
+    return res;
+  }
+
+  async openUrl(url: string, source: ActionLogEntry["source"] = "mcp"): Promise<{ ok: boolean; url: string }> {
+    const res = await this.requestJson<{ ok: boolean; url: string }>("POST", "/api/v1/open-url", { url });
+    this.logAction(source, "open_url", url, "ok");
+    return res;
+  }
+
+  async runShortcut(
+    name: string,
+    input?: string,
+    source: ActionLogEntry["source"] = "mcp",
+  ): Promise<{ ok: boolean; name: string }> {
+    const res = await this.requestJson<{ ok: boolean; name: string }>("POST", "/api/v1/shortcut/run", {
+      name,
+      input,
+    });
+    this.logAction(source, "run_shortcut", name, "ok");
+    return res;
+  }
+
+  async listProcesses(filter?: string, limit = 250): Promise<ProcessInfo[]> {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (filter) qs.set("filter", filter);
+    const res = await this.requestJson<{ ok: boolean; processes: ProcessInfo[] }>(
+      "GET",
+      `/api/v1/processes?${qs.toString()}`,
+    );
+    return res.processes || [];
+  }
+
+  async triggerTrollStoreInstall(packageUrl: string): Promise<{ ok: boolean; url: string }> {
+    const res = await this.requestJson<{ ok: boolean; url: string }>("POST", "/api/v1/update/install", {
+      url: packageUrl,
+    });
+    this.logAction("system", "trollstore_install", packageUrl, "ok");
+    return res;
+  }
+
+  async restartDaemon(): Promise<{ ok: boolean; message: string }> {
+    const res = await this.requestJson<{ ok: boolean; message: string }>("POST", "/api/v1/daemon/restart", {});
+    this.activeConn = null;
+    this.logAction("system", "daemon_restart", "Triggered in-place daemon restart", "ok");
+    return res;
   }
 
   async getStreamUrlAndHeaders(): Promise<{ url: string; headers: Record<string, string> }> {

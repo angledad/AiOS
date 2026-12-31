@@ -36,3 +36,23 @@ All endpoints are served by `aios-daemon` on TCP port `8765` (default), reachabl
 | `POST` | `/api/v1/wake` | Wake display if screen is locked/dimmed |
 | `POST` | `/api/v1/notify` | Trigger lightweight local notification on iPhone (`{ "title", "body" }`) |
 | `GET` | `/api/v1/actions` | Return recent daemon action ring buffer |
+
+## M2 Endpoints (v0.2.0)
+| Method | Path | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/v1/fs/list` | List directory entries (`?path=...&recursive=0&limit=500`) |
+| `GET` | `/api/v1/fs/stat` | Stat file/directory metadata (`?path=...`) |
+| `POST` | `/api/v1/fs/read` | Read UTF-8 or base64 file chunk (`path`, `encoding`, `offset`, `maxBytes`) |
+| `POST` | `/api/v1/fs/write` | Write/append UTF-8 or base64 file (`path`, `content`, `encoding`, `append`, `createDirs`) |
+| `POST` | `/api/v1/fs/delete` | Delete file or directory (`path`, system roots protected) |
+| `POST` | `/api/v1/fs/move` | Move/rename file or directory (`from`, `to`, `overwrite`) |
+| `POST` | `/api/v1/plist/read` | Decode XML or binary `.plist` into JSON (`path`) |
+| `POST` | `/api/v1/sqlite/query` | Execute read-only SQLite `SELECT`/`PRAGMA` query (`path`, `sql`, `maxRows`) |
+| `GET` | `/api/v1/photos` | List recent DCIM media newest-first (`?limit=30&mediaType=all\|image\|video`) |
+| `POST` | `/api/v1/photos/pull` | Pull photo with optional resize & HEIC->JPEG conversion (`path`, `maxWidth`, `quality`) |
+| `POST` | `/api/v1/photos/save` | Save base64 image to Photos Library (fallback `/var/mobile/Media/Downloads`) |
+| `POST` | `/api/v1/open-url` | Open any URL/scheme via `LSApplicationWorkspace openSensitiveURL:withOptions:` |
+| `POST` | `/api/v1/shortcut/run` | Trigger Apple Shortcut (`name`, `input`) |
+| `GET` | `/api/v1/processes` | Enumerate running Darwin processes (`?filter=...&limit=250`) |
+| `POST` | `/api/v1/update/install` | Open TrollStore install sheet via `apple-magnifier://install?url=...` |
+| `POST` | `/api/v1/daemon/restart` | In-place restart `aios-daemon` from freshly upgraded `AiOS.app` bundle |

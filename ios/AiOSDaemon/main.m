@@ -1,3 +1,4 @@
+#import "AiOSAppControl.h"
 #import "AiOSConfig.h"
 #import "AiOSHTTPServer.h"
 #import "AiOSPrivateAPIs.h"
@@ -32,6 +33,17 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
 
+        // Support `aios-daemon --replace-pid=<oldPid>` for seamless zero-downtime upgrade restart.
+        if (argc >= 2 && strncmp(argv[1], "--replace-pid=", 14) == 0) {
+            pid_t oldPid = (pid_t)atoi(argv[1] + 14);
+            if (oldPid > 1 && oldPid != getpid()) {
+                for (int i = 0; i < 40; i++) {
+                    if (kill(oldPid, 0) != 0) break;
+                    usleep(100000);
+                }
+            }
+        }
+
         signal(SIGPIPE, SIG_IGN);
         signal(SIGTERM, handleSignal);
         signal(SIGINT, handleSignal);
@@ -49,6 +61,9 @@ int main(int argc, const char *argv[]) {
 
         AiOSConfig *cfg = [AiOSConfig sharedConfig];
         [cfg reload];
+
+        // Initialize FrontBoard display layout monitor immediately for live foreground app tracking.
+        [[AiOSAppControl sharedControl] startLayoutMonitor];
 
         gServer = [[AiOSHTTPServer alloc] initWithPort:cfg.port];
         NSError *err = nil;

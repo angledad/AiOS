@@ -36,7 +36,11 @@
 	<true/>
 	<key>com.apple.frontboard.launchapplications</key>
 	<true/>
+	<key>com.apple.frontboard.layoutmonitor</key>
+	<true/>
 	<key>com.apple.frontboard.shutdown</key>
+	<true/>
+	<key>com.apple.springboard.debugapplications</key>
 	<true/>
 	<key>com.apple.springboard.launchapplications</key>
 	<true/>
@@ -86,6 +90,19 @@
 	<true/>
 	<key>com.apple.security.iokit-user-client-class</key>
 	<array>
+		<string>AGXCommandQueue</string>
+		<string>AGXDevice</string>
+		<string>AGXDeviceUserClient</string>
+		<string>AGXGLContext</string>
+		<string>AGXSharedUserClient</string>
+		<string>IOAccelContext</string>
+		<string>IOAccelContext2</string>
+		<string>IOAccelDevice</string>
+		<string>IOAccelDevice2</string>
+		<string>IOAccelSharedUserClient</string>
+		<string>IOAccelSharedUserClient2</string>
+		<string>IOAccelSubmitter2</string>
+		<string>IOGPUDeviceUserClient</string>
 		<string>IOHIDEventServiceFastPathUserClient</string>
 		<string>IOHIDLibUserClient</string>
 		<string>IOMobileFramebufferUserClient</string>
@@ -103,6 +120,8 @@
 		<string>com.apple.springboard.services</string>
 		<string>com.apple.frontboard.systemappservices</string>
 		<string>com.apple.pasteboard.pasted</string>
+		<string>com.apple.aned</string>
+		<string>com.apple.aneuserd</string>
 	</array>
 	<key>file-read-data</key>
 	<true/>

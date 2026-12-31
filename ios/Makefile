@@ -10,7 +10,7 @@ COMMON_CFLAGS := -target $(ARCH)-apple-ios$(MIN_IOS) \
 	-isysroot $(SDK_PATH) \
 	-fobjc-arc \
 	-O2 \
-	-Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
+	-Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -Wno-nullability-completeness \
 	-IShared
 
 BUILD_DIR := build
@@ -24,6 +24,7 @@ DAEMON_SRCS := $(SHARED_SRCS) \
 	AiOSDaemon/AiOSVisionOCR.m \
 	AiOSDaemon/AiOSHIDInput.m \
 	AiOSDaemon/AiOSAppControl.m \
+	AiOSDaemon/AiOSDataEngine.m \
 	AiOSDaemon/AiOSHTTPServer.m \
 	AiOSDaemon/main.m
 
@@ -44,7 +45,9 @@ DAEMON_FRAMEWORKS := -framework Foundation \
 	-framework CoreMedia \
 	-framework CoreVideo \
 	-framework UserNotifications \
-	-framework UniformTypeIdentifiers
+	-framework UniformTypeIdentifiers \
+	-framework Photos \
+	-lsqlite3
 
 APP_FRAMEWORKS := -framework Foundation \
 	-framework Security \

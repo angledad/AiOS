@@ -12,33 +12,99 @@
     return instance;
 }
 
-- (NSArray<NSDictionary *> *)recognizeTextInImage:(CGImageRef)image
-                                      logicalSize:(CGSize)logicalSize
-                                          accurate:(BOOL)accurate {
-    if (!image || logicalSize.width <= 0 || logicalSize.height <= 0) {
-        return @[];
-    }
-
-    NSMutableArray<NSDictionary *> *results = [NSMutableArray array];
-
+- (nullable NSArray<VNRecognizedTextObservation *> *)runRequestOnImage:(CGImageRef)image
+                                                              accurate:(BOOL)accurate
+                                                               cpuOnly:(BOOL)cpuOnly
+                                                              revision:(NSUInteger)revision
+                                                                 error:(NSError **)outError {
     VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
     request.recognitionLevel = accurate ? VNRequestTextRecognitionLevelAccurate : VNRequestTextRecognitionLevelFast;
     request.usesLanguageCorrection = YES;
-    request.recognitionLanguages = @[@"zh-Hans", @"en-US"];
+    request.usesCPUOnly = cpuOnly;
+    if (revision > 0) {
+        request.revision = revision;
+    }
+    if (@available(iOS 16.0, *)) {
+        if ([request respondsToSelector:@selector(setAutomaticallyDetectsLanguage:)]) {
+            request.automaticallyDetectsLanguage = YES;
+        }
+    }
+    request.recognitionLanguages = @[@"zh-Hans", @"zh-Hant", @"en-US"];
 
     VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
-    NSError *error = nil;
-    BOOL ok = [handler performRequests:@[request] error:&error];
-    if (!ok || error) {
+    NSError *err = nil;
+    BOOL ok = [handler performRequests:@[request] error:&err];
+    if (!ok || err) {
+        if (outError) *outError = err;
+        return nil;
+    }
+    return request.results ?: @[];
+}
+
+- (NSArray<NSDictionary *> *)recognizeTextInImage:(CGImageRef)image
+                                      logicalSize:(CGSize)logicalSize
+                                         accurate:(BOOL)accurate {
+    return [self recognizeTextInImage:image logicalSize:logicalSize accurate:accurate outError:NULL];
+}
+
+- (NSArray<NSDictionary *> *)recognizeTextInImage:(CGImageRef)image
+                                      logicalSize:(CGSize)logicalSize
+                                         accurate:(BOOL)accurate
+                                         outError:(NSString *_Nullable *_Nullable)outError {
+    if (!image || logicalSize.width <= 0 || logicalSize.height <= 0) {
+        if (outError) *outError = @"invalid_image_or_size";
         return @[];
     }
 
-    NSArray<VNRecognizedTextObservation *> *observations = request.results;
+    // Attempt cascade:
+    // 1. Hardware-accelerated accurate (or requested mode)
+    // 2. CPU-only accurate (bypasses Metal/AGX issues in root daemons)
+    // 3. CPU-only Revision 2 accurate
+    // 4. CPU-only fast fallback
+    NSError *lastErr = nil;
+    NSArray<VNRecognizedTextObservation *> *observations = nil;
+
+    observations = [self runRequestOnImage:image accurate:accurate cpuOnly:NO revision:0 error:&lastErr];
+    if (!observations || observations.count == 0) {
+        NSError *err2 = nil;
+        NSArray<VNRecognizedTextObservation *> *obs2 = [self runRequestOnImage:image accurate:accurate cpuOnly:YES revision:0 error:&err2];
+        if (obs2.count > 0) {
+            observations = obs2;
+            lastErr = nil;
+        } else if (err2) {
+            lastErr = err2;
+        }
+    }
+    if (!observations || observations.count == 0) {
+        NSError *err3 = nil;
+        NSArray<VNRecognizedTextObservation *> *obs3 = [self runRequestOnImage:image accurate:YES cpuOnly:YES revision:VNRecognizeTextRequestRevision2 error:&err3];
+        if (obs3.count > 0) {
+            observations = obs3;
+            lastErr = nil;
+        } else if (err3) {
+            lastErr = err3;
+        }
+    }
+    if (!observations || observations.count == 0) {
+        NSError *err4 = nil;
+        NSArray<VNRecognizedTextObservation *> *obs4 = [self runRequestOnImage:image accurate:NO cpuOnly:YES revision:VNRecognizeTextRequestRevision2 error:&err4];
+        if (obs4.count > 0) {
+            observations = obs4;
+            lastErr = nil;
+        } else if (err4) {
+            lastErr = err4;
+        }
+    }
+
+    if ((!observations || observations.count == 0) && lastErr && outError) {
+        *outError = [NSString stringWithFormat:@"%@ (code %ld)", lastErr.localizedDescription ?: @"vision_error", (long)lastErr.code];
+    }
+
+    NSMutableArray<NSDictionary *> *results = [NSMutableArray array];
     for (VNRecognizedTextObservation *obs in observations) {
         VNRecognizedText *candidate = [[obs topCandidates:1] firstObject];
         if (!candidate || candidate.string.length == 0) continue;
 
-        // Vision boundingBox uses normalized bottom-left origin (0..1).
         CGRect bb = obs.boundingBox;
         CGFloat x = bb.origin.x * logicalSize.width;
         CGFloat y = (1.0 - bb.origin.y - bb.size.height) * logicalSize.height;
@@ -67,7 +133,6 @@
         }];
     }
 
-    // Sort top-to-bottom, then left-to-right (quantizing rows within 12pt for stable reading order).
     [results sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         double ay = [a[@"box"][@"y"] doubleValue];
         double by = [b[@"box"][@"y"] doubleValue];
@@ -79,7 +144,6 @@
         return ax < bx ? NSOrderedAscending : (ax > bx ? NSOrderedDescending : NSOrderedSame);
     }];
 
-    // Assign 1-based Set-of-Mark IDs after sorting.
     NSMutableArray<NSDictionary *> *indexed = [NSMutableArray arrayWithCapacity:results.count];
     for (NSUInteger i = 0; i < results.count; i++) {
         NSMutableDictionary *item = [results[i] mutableCopy];

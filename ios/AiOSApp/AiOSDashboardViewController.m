@@ -88,7 +88,7 @@ typedef NS_ENUM(NSInteger, AiOSSection) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
-        case AiOSSectionService: return @"后台守护进程";
+        case AiOSSectionService: return [NSString stringWithFormat:@"后台守护进程 (v%@)", kAiOSVersion];
         case AiOSSectionPairing: return @"Antigravity 配对";
         case AiOSSectionSafety: return @"安全护栏与通知";
         case AiOSSectionLogs: return @"最近操作记录";

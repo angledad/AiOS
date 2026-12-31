@@ -55,6 +55,80 @@ export interface ScreenshotResult {
   foregroundApp: string;
   locked: boolean;
   ocr: OcrItem[];
+  ocrError?: string;
+}
+
+export interface FsEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  isSymlink: boolean;
+  size: number;
+  mtime: number;
+  mode: string;
+}
+
+export interface FsListResult {
+  path: string;
+  count: number;
+  truncated: boolean;
+  entries: FsEntry[];
+}
+
+export interface FsReadResult {
+  path: string;
+  encoding: "utf8" | "base64";
+  totalSize: number;
+  offset: number;
+  bytesRead: number;
+  eof: boolean;
+  content: string;
+}
+
+export interface PlistReadResult {
+  path: string;
+  format: "xml" | "binary";
+  data: unknown;
+}
+
+export interface SqliteQueryResult {
+  path: string;
+  columns: string[];
+  rowCount: number;
+  truncated: boolean;
+  rows: Array<Record<string, unknown>>;
+}
+
+export interface PhotoItem {
+  name: string;
+  path: string;
+  mediaType: "image" | "video";
+  ext: string;
+  size: number;
+  mtime: number;
+}
+
+export interface PhotosListResult {
+  totalFound: number;
+  count: number;
+  photos: PhotoItem[];
+}
+
+export interface PhotoPullResult {
+  path: string;
+  mimeType: string;
+  width?: number;
+  height?: number;
+  size: number;
+  dataBase64: string;
+}
+
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  uid: number;
+  name: string;
+  startTime: number;
 }
 
 export interface AppInfo {

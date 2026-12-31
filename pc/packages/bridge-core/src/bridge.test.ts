@@ -11,6 +11,8 @@ import {
   parseUsbMuxDevices,
   parseUsbMuxResultNumber,
   portToNetworkByteOrder,
+  selectLanIpv4ForTarget,
+  serveLocalTipaEphemerally,
 } from "./index.js";
 
 test("usbmuxd packet framing & plist parsing", () => {
@@ -218,5 +220,24 @@ test("AiOSBridge pairs, captures screenshot+OCR, and blocks risky tap until appr
     await bridge.shutdown();
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));
     fs.rmSync(tmpCfg, { force: true });
+  }
+});
+
+test("ephemeral LAN .tipa server serves package over one-time secret URL and closes cleanly", async () => {
+  const tmpPkg = path.join(os.tmpdir(), `aios-mock-${Date.now()}.tipa`);
+  fs.writeFileSync(tmpPkg, "MOCK-TIPA-PAYLOAD");
+  const srv = await serveLocalTipaEphemerally(tmpPkg, { targetIphoneHost: "192.168.2.2", ttlMs: 10_000 });
+  try {
+    assert(srv.downloadUrl.endsWith("/AiOS.tipa"));
+    const resp = await fetch(srv.downloadUrl);
+    assert.equal(resp.status, 200);
+    assert.equal(await resp.text(), "MOCK-TIPA-PAYLOAD");
+
+    const bad = await fetch(srv.downloadUrl.replace("/AiOS.tipa", "/wrong"));
+    assert.equal(bad.status, 404);
+    assert(selectLanIpv4ForTarget("192.168.2.2") !== null);
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpPkg, { force: true });
   }
 });
