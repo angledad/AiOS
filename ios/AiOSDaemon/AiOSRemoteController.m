@@ -17,6 +17,7 @@ static uint8_t const kKeyLeft    = 0x05;
 static uint8_t const kKeyRight   = 0x06;
 static uint8_t const kKeyOK      = 0x07;
 static uint8_t const kKeyMute    = 0x08;
+static uint8_t const kKeyAux     = 0x0A;
 static uint8_t const kKeyBack    = 0x0B;
 static uint8_t const kKeyVolUp   = 0x0C;
 static uint8_t const kKeyVolDown = 0x0D;
@@ -202,6 +203,9 @@ static uint8_t const kKeyYouTube = 0x0E;
     BOOL hasBackdropCloseBtn = NO;
     CGPoint backdropCloseCenter = CGPointMake(logW * 0.50, logH * 0.15);
 
+    BOOL hasNavBackBtn = NO;
+    CGPoint navBackCenter = CGPointZero;
+
     NSArray<NSDictionary *> *elems = [tree[@"elements"] isKindOfClass:[NSArray class]] ? tree[@"elements"] : @[];
 
     // Pass 1: detect drawer status, header/input bounds, video comment button, and close targets.
@@ -267,6 +271,13 @@ static uint8_t const kKeyYouTube = 0x0E;
             hasCommentBtn = YES;
             commentBtnCenter = CGPointMake(cx, cy);
         }
+
+        // Top-left navigation back button on secondary pages (e.g., author profile, topic, photo detail)
+        if (!hasNavBackBtn && [role isEqualToString:@"button"] && cx < logW * 0.25 && cy < logH * 0.16 &&
+            ([label isEqualToString:@"返回"] || [label containsString:@"返回"] || [label isEqualToString:@"关闭"])) {
+            hasNavBackBtn = YES;
+            navBackCenter = CGPointMake(cx, cy);
+        }
     }
 
     if (!drawerOpen && (hasSmallCloseBtn || hasBackdropCloseBtn) && foundInputTop) {
@@ -319,6 +330,10 @@ static uint8_t const kKeyYouTube = 0x0E;
         @"hasCloseBtn": @(hasClose),
         @"closeBtnX": @(closePt.x),
         @"closeBtnY": @(closePt.y),
+        @"hasNavBackBtn": @(hasNavBackBtn),
+        @"navBackX": @(navBackCenter.x),
+        @"navBackY": @(navBackCenter.y),
+        @"elementCount": @(elems.count),
         @"foldedButtons": foldedButtons,
         @"foregroundApp": tree[@"foregroundApp"] ?: @"",
     };
@@ -397,7 +412,7 @@ static uint8_t const kKeyYouTube = 0x0E;
     }
 
     // 3. Detect foreground app
-    BOOL forceFgRefresh = (code == kKeyYouTube || code == kKeyBack || code == kKeyOK);
+    BOOL forceFgRefresh = (code == kKeyYouTube || code == kKeyBack || code == kKeyAux || code == kKeyOK);
     NSString *fgApp = [self resolveForegroundBundleIdForceRefresh:forceFgRefresh];
 
     // Inside AiOS itself: safe diagnostic mode
@@ -422,14 +437,86 @@ static uint8_t const kKeyYouTube = 0x0E;
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
     NSString *msg = nil;
 
-    // Anti-misclick: Left / Right disabled in Douyin
+    // Left / Right (0x05 / 0x06): Photo-carousel swipe on Douyin feed; disabled in comment drawer to prevent misclicks
     if (code == kKeyLeft || code == kKeyRight) {
-        msg = (code == kKeyLeft) ? @"左 ← → 抖音防误触已忽略" : @"右 → → 抖音防误触已忽略";
-        [self appendRemoteLogForKey:code action:msg app:@"抖音" commentMode:self.douyinInCommentMode];
-        return @{@"ok": @YES, @"ignored": @YES, @"action": msg};
+        if (now - self.lastCommentStateSyncTs > 1.8) {
+            NSDictionary *st = [self inspectDouyinUIState];
+            self.douyinInCommentMode = [st[@"drawerOpen"] boolValue];
+            if (self.douyinInCommentMode) {
+                self.cachedDrawerTopY = [st[@"drawerTopY"] doubleValue];
+                self.cachedInputBarTopY = [st[@"inputBarTopY"] doubleValue];
+            }
+            self.lastCommentStateSyncTs = now;
+        }
+        if (self.douyinInCommentMode) {
+            msg = (code == kKeyLeft) ? @"左 ← → 评论区防误触已忽略" : @"右 → → 评论区防误触已忽略";
+            [self appendRemoteLogForKey:code action:msg app:@"抖音" commentMode:YES];
+            return @{@"ok": @YES, @"ignored": @YES, @"action": msg};
+        }
+        if (code == kKeyRight) {
+            // Swipe finger right->left for next carousel photo
+            [hid swipeFromLogical:CGPointMake(w * 0.82, h * 0.48)
+                        toLogical:CGPointMake(w * 0.18, h * 0.48)
+                       durationMs:190
+                     stopMomentum:NO];
+            msg = @"右 → → 图文下一张";
+        } else {
+            // Start at 0.18w (away from left system-back edge) to swipe previous photo cleanly
+            [hid swipeFromLogical:CGPointMake(w * 0.18, h * 0.48)
+                        toLogical:CGPointMake(w * 0.82, h * 0.48)
+                       durationMs:190
+                     stopMomentum:NO];
+            msg = @"左 ← → 图文上一张";
+        }
+        self.lastCommentStateSyncTs = now;
+        [self appendRemoteLogForKey:code action:msg app:@"抖音" commentMode:NO];
+        return @{@"ok": @YES, @"action": msg, @"commentMode": @NO};
     }
 
-    // YouTube key (0x0E): Toggle Douyin comment drawer
+    // Back (0x0B) & Thumb Aux (0x0A): Smart 3-state toggle
+    // 1) Comment drawer open -> close comments
+    // 2) Secondary page (e.g., author profile after accidental ->) -> return to video feed
+    // 3) Main video/photo feed -> open comments
+    if (code == kKeyBack || code == kKeyAux) {
+        NSDictionary *st = [self inspectDouyinUIState];
+        BOOL open = [st[@"drawerOpen"] boolValue];
+        BOOL hasCommentBtn = [st[@"hasCommentBtn"] boolValue];
+        BOOL hasNavBackBtn = [st[@"hasNavBackBtn"] boolValue];
+        NSInteger elemCount = [st[@"elementCount"] integerValue];
+        NSString *keyLabel = (code == kKeyBack) ? @"返回" : @"快捷键";
+        self.lastCommentStateSyncTs = now;
+
+        if (open) {
+            CGPoint closePt = CGPointMake([st[@"closeBtnX"] doubleValue], [st[@"closeBtnY"] doubleValue]);
+            [hid tapAtLogicalPoint:closePt durationMs:50];
+            self.douyinInCommentMode = NO;
+            msg = [NSString stringWithFormat:@"%@ → 关闭评论区", keyLabel];
+        } else if (!hasCommentBtn && elemCount > 0) {
+            self.douyinInCommentMode = NO;
+            if (hasNavBackBtn) {
+                CGPoint backPt = CGPointMake([st[@"navBackX"] doubleValue], [st[@"navBackY"] doubleValue]);
+                [hid tapAtLogicalPoint:backPt durationMs:50];
+                msg = [NSString stringWithFormat:@"%@ → 退回视频页（AX返回）", keyLabel];
+            } else {
+                [hid swipeFromLogical:CGPointMake(w * 0.03, h * 0.50)
+                            toLogical:CGPointMake(w * 0.78, h * 0.50)
+                           durationMs:220
+                         stopMomentum:NO];
+                msg = [NSString stringWithFormat:@"%@ → 侧滑退回视频页", keyLabel];
+            }
+        } else {
+            CGPoint commentPt = CGPointMake([st[@"commentBtnX"] doubleValue], [st[@"commentBtnY"] doubleValue]);
+            [hid tapAtLogicalPoint:commentPt durationMs:50];
+            self.douyinInCommentMode = YES;
+            msg = hasCommentBtn
+                ? [NSString stringWithFormat:@"%@ → 打开评论区（AX定位）", keyLabel]
+                : [NSString stringWithFormat:@"%@ → 打开评论区（坐标兜底）", keyLabel];
+        }
+        [self appendRemoteLogForKey:code action:msg app:@"抖音" commentMode:self.douyinInCommentMode];
+        return @{@"ok": @YES, @"action": msg, @"commentMode": @(self.douyinInCommentMode)};
+    }
+
+    // YouTube key (0x0E): Far-reach backup Like on video feed (safely closes comments if drawer is open)
     if (code == kKeyYouTube) {
         NSDictionary *st = [self inspectDouyinUIState];
         BOOL open = [st[@"drawerOpen"] boolValue];
@@ -440,29 +527,9 @@ static uint8_t const kKeyYouTube = 0x0E;
             self.douyinInCommentMode = NO;
             msg = @"YouTube → 关闭评论区";
         } else {
-            CGPoint commentPt = CGPointMake([st[@"commentBtnX"] doubleValue], [st[@"commentBtnY"] doubleValue]);
-            [hid tapAtLogicalPoint:commentPt durationMs:50];
-            self.douyinInCommentMode = YES;
-            msg = [st[@"hasCommentBtn"] boolValue] ? @"YouTube → 打开评论区（AX定位）" : @"YouTube → 打开评论区（坐标兜底）";
-        }
-        [self appendRemoteLogForKey:code action:msg app:@"抖音" commentMode:self.douyinInCommentMode];
-        return @{@"ok": @YES, @"action": msg, @"commentMode": @(self.douyinInCommentMode)};
-    }
-
-    // Back key (0x0B): Close comments if open, otherwise double-tap like
-    if (code == kKeyBack) {
-        NSDictionary *st = [self inspectDouyinUIState];
-        BOOL open = [st[@"drawerOpen"] boolValue];
-        self.lastCommentStateSyncTs = now;
-        if (open) {
-            CGPoint closePt = CGPointMake([st[@"closeBtnX"] doubleValue], [st[@"closeBtnY"] doubleValue]);
-            [hid tapAtLogicalPoint:closePt durationMs:50];
-            self.douyinInCommentMode = NO;
-            msg = @"返回 → 关闭评论区";
-        } else {
             self.douyinInCommentMode = NO;
             [hid doubleTapAtLogicalPoint:CGPointMake(w * 0.50, h * 0.48)];
-            msg = @"返回 → 双击点赞";
+            msg = @"YouTube → 备用双击点赞";
         }
         [self appendRemoteLogForKey:code action:msg app:@"抖音" commentMode:self.douyinInCommentMode];
         return @{@"ok": @YES, @"action": msg, @"commentMode": @(self.douyinInCommentMode)};
