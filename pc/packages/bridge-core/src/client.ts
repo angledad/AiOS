@@ -8,6 +8,9 @@ import { GuardrailEngine } from "./guardrails.js";
 import type {
   ActionLogEntry,
   AppInfo,
+  AxActionResult,
+  AxElementNode,
+  AxTreeResult,
   BridgeConfigData,
   CoordSpace,
   DeviceStatus,
@@ -900,6 +903,74 @@ export class AiOSBridge extends EventEmitter {
     const res = await this.requestJson<{ ok: boolean; message: string }>("POST", "/api/v1/daemon/restart", {});
     this.activeConn = null;
     this.logAction("system", "daemon_restart", "Triggered in-place daemon restart", "ok");
+    return res;
+  }
+
+  // --- M3 Native Accessibility UI Tree (AXRuntime) ---
+
+  async getUiTree(params?: {
+    maxNodes?: number;
+    onlyInteractive?: boolean;
+    query?: string;
+  }): Promise<AxTreeResult> {
+    const qs = new URLSearchParams({
+      maxNodes: String(params?.maxNodes ?? 120),
+      onlyInteractive: params?.onlyInteractive ? "1" : "0",
+    });
+    if (params?.query) qs.set("query", params.query);
+    const res = await this.requestJson<AxTreeResult>("GET", `/api/v1/ax/tree?${qs.toString()}`, undefined, {
+      timeoutMs: 20_000,
+    });
+    if (res.foregroundApp && this.lastStatus) {
+      this.lastStatus.foregroundApp = res.foregroundApp;
+    }
+    this.logAction(
+      "mcp",
+      "ui_tree",
+      `${res.foregroundApp || "?"} (${res.count} nodes via ${res.strategy}, ${res.elapsedMs}ms)`,
+      "ok",
+    );
+    return res;
+  }
+
+  async getAxElementAt(x: number, y: number): Promise<{ ok: boolean; element?: AxElementNode; error?: string }> {
+    const qs = new URLSearchParams({ x: String(x), y: String(y) });
+    return this.requestJson<{ ok: boolean; element?: AxElementNode; error?: string }>(
+      "GET",
+      `/api/v1/ax/at?${qs.toString()}`,
+    );
+  }
+
+  async axAction(params: {
+    action: "press" | "long_press" | "type" | "scroll_to_visible" | "increment" | "decrement";
+    ref?: string;
+    query?: string;
+    text?: string;
+    submit?: boolean;
+    source?: ActionLogEntry["source"];
+  }): Promise<AxActionResult> {
+    const source = params.source ?? "mcp";
+    if (source !== "web") {
+      await this.enforceGuardrail({
+        source,
+        action: `ax_${params.action}`,
+        detail: `ref=${params.ref || "-"} query=${params.query || "-"}`,
+        targetText: params.query,
+      });
+    }
+    const res = await this.requestJson<AxActionResult>("POST", "/api/v1/ax/action", {
+      action: params.action,
+      ref: params.ref,
+      query: params.query,
+      text: params.text,
+      submit: Boolean(params.submit),
+    });
+    this.logAction(
+      source,
+      "ax_action",
+      `${params.action} ${params.ref || params.query || ""} -> ${res.method || "ax"}`,
+      res.ok ? "ok" : "error",
+    );
     return res;
   }
 

@@ -30,7 +30,7 @@ if (process.env.AIOS_DISABLE_WEB !== "1") {
 
 const server = new McpServer({
   name: "aios-iphone-controller",
-  version: "0.2.0",
+  version: "0.3.0",
 });
 
 function jsonText(obj: unknown) {
@@ -751,6 +751,72 @@ server.tool(
   async () => {
     try {
       const res = await bridge.restartDaemon();
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+// --- M3 Native iOS Accessibility UI Tree (AXRuntime) Tools ---
+
+server.tool(
+  "iphone_ui_tree",
+  "Read the live native iOS UI Accessibility Tree (like a browser DOM) directly from the foreground app via AXRuntime — zero screenshot required! Returns semantic roles (button/switch/textfield/search/header/link), icon labels, toggle states, values, and short refs (e1, e2, ...) for iphone_ax_action.",
+  {
+    onlyInteractive: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("Return only clickable/editable/adjustable interactive controls"),
+    query: z.string().optional().describe("Optional filter substring matching label, value, identifier, or role"),
+    maxNodes: z.number().int().min(10).max(300).optional().default(120),
+  },
+  async ({ onlyInteractive, query, maxNodes }) => {
+    try {
+      const res = await bridge.getUiTree({ onlyInteractive, query, maxNodes });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_ax_action",
+  "Perform a semantic UI action directly on an element from iphone_ui_tree by its ref (e.g. 'e5') or by label/identifier query — no coordinates or screenshots needed.",
+  {
+    action: z
+      .enum(["press", "long_press", "type", "scroll_to_visible", "increment", "decrement"])
+      .default("press"),
+    ref: z.string().optional().describe("Element handle from the latest iphone_ui_tree (e.g. 'e4')"),
+    query: z.string().optional().describe("Alternatively match an element directly by label or accessibilityIdentifier"),
+    text: z.string().optional().describe("Text to input when action is 'type'"),
+    submit: z.boolean().optional().default(false).describe("Press Enter/Search after typing"),
+  },
+  async ({ action, ref, query, text, submit }) => {
+    try {
+      if (!ref && !query) {
+        throw new Error("Provide either 'ref' (from iphone_ui_tree) or 'query'.");
+      }
+      const res = await bridge.axAction({ action, ref, query, text, submit, source: "mcp" });
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_ax_at",
+  "Inspect the native iOS accessibility element located at a specific logical screen coordinate.",
+  {
+    x: z.number(),
+    y: z.number(),
+  },
+  async ({ x, y }) => {
+    try {
+      const res = await bridge.getAxElementAt(x, y);
       return jsonText(res);
     } catch (err) {
       return errorResult(err);

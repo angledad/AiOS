@@ -1,4 +1,5 @@
 #import "AiOSHTTPServer.h"
+#import "AiOSAccessibilityEngine.h"
 #import "AiOSAppControl.h"
 #import "AiOSConfig.h"
 #import "AiOSDataEngine.h"
@@ -612,6 +613,26 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
         return;
     }
 
+    // --- M3 Native Accessibility UI Tree (AXRuntime) ---
+    AiOSAccessibilityEngine *axEng = [AiOSAccessibilityEngine sharedEngine];
+
+    if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/ax/tree"]) {
+        NSUInteger maxNodes = query[@"maxNodes"].length > 0 ? (NSUInteger)[query[@"maxNodes"] integerValue] : 120;
+        BOOL onlyInteractive = [query[@"onlyInteractive"] isEqualToString:@"1"] || [query[@"onlyInteractive"] isEqualToString:@"true"];
+        NSString *qFilter = query[@"query"];
+        NSDictionary *tree = [axEng captureUITreeWithMaxNodes:maxNodes onlyInteractive:onlyInteractive queryFilter:qFilter];
+        [self sendJSON:tree status:([tree[@"ok"] boolValue] ? 200 : 500) fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/ax/at"]) {
+        double x = [query[@"x"] doubleValue];
+        double y = [query[@"y"] doubleValue];
+        NSDictionary *res = [axEng elementAtLogicalPoint:CGPointMake(x, y)];
+        [self sendJSON:res status:([res[@"ok"] boolValue] ? 200 : 404) fd:fd];
+        return;
+    }
+
     // --- Mutating control actions check emergency stop ---
     [cfg reload];
     if (cfg.emergencyStopped) {
@@ -875,6 +896,21 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
         BOOL ok = [appCtrl scheduleDaemonRestart];
         [cfg recordAction:@"daemon_restart" detail:@"Scheduled in-place restart" status:(ok ? @"ok" : @"error")];
         [self sendJSON:@{@"ok": @(ok), @"message": @"Daemon will restart cleanly in ~500ms"} status:(ok ? 200 : 500) fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/ax/action"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSString *act = [json[@"action"] isKindOfClass:[NSString class]] ? json[@"action"] : @"press";
+        NSString *ref = [json[@"ref"] isKindOfClass:[NSString class]] ? json[@"ref"] : nil;
+        NSString *q = [json[@"query"] isKindOfClass:[NSString class]] ? json[@"query"] : nil;
+        NSString *txt = [json[@"text"] isKindOfClass:[NSString class]] ? json[@"text"] : nil;
+        BOOL submit = [json[@"submit"] boolValue];
+        NSDictionary *res = [axEng performAction:act onRef:ref orQuery:q text:txt submit:submit];
+        [cfg recordAction:@"ax_action"
+                   detail:[NSString stringWithFormat:@"%@ ref=%@ q=%@", act, ref ?: @"-", q ?: @"-"]
+                   status:([res[@"ok"] boolValue] ? @"ok" : @"error")];
+        [self sendJSON:res status:([res[@"ok"] boolValue] ? 200 : 404) fd:fd];
         return;
     }
 

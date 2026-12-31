@@ -40,6 +40,20 @@
 	<true/>
 	<key>com.apple.frontboard.shutdown</key>
 	<true/>
+	<key>com.apple.accessibility.api</key>
+	<true/>
+	<key>com.apple.accessibility.automation.client</key>
+	<true/>
+	<key>com.apple.accessibility.AccessibilityUIServer</key>
+	<true/>
+	<key>com.apple.accessibility.physicalinteraction.client</key>
+	<true/>
+	<key>com.apple.assistivetouch.daemon</key>
+	<true/>
+	<key>com.apple.private.accessibility.inspection</key>
+	<true/>
+	<key>com.apple.private.ax.audit</key>
+	<true/>
 	<key>com.apple.springboard.debugapplications</key>
 	<true/>
 	<key>com.apple.springboard.launchapplications</key>
@@ -117,11 +131,19 @@
 		<string>com.apple.CARenderServer</string>
 		<string>com.apple.iohideventsystem</string>
 		<string>com.apple.backboard.hid.services</string>
+		<string>com.apple.backboard.display.services</string>
 		<string>com.apple.springboard.services</string>
 		<string>com.apple.frontboard.systemappservices</string>
+		<string>com.apple.frontboard.layoutmonitor</string>
 		<string>com.apple.pasteboard.pasted</string>
 		<string>com.apple.aned</string>
 		<string>com.apple.aneuserd</string>
+		<string>com.apple.iphone.axserver-systemwide</string>
+		<string>com.apple.accessibility.AXBackBoardServer</string>
+		<string>com.apple.accessibility.AXSpringBoardServer</string>
+		<string>com.apple.accessibility.AXSystemAppServer</string>
+		<string>com.apple.accessibility.AccessibilityUIServer</string>
+		<string>com.apple.accessibility.heard</string>
 	</array>
 	<key>file-read-data</key>
 	<true/>

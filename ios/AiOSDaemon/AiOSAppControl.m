@@ -1,4 +1,5 @@
 #import "AiOSAppControl.h"
+#import "AiOSAccessibilityEngine.h"
 #import "AiOSConfig.h"
 #import "AiOSPrivateAPIs.h"
 #import <UIKit/UIKit.h>
@@ -433,6 +434,11 @@
 
     if (monitored.length > 0) {
         return monitored;
+    }
+
+    NSString *axBundle = [[AiOSAccessibilityEngine sharedEngine] currentForegroundBundleId];
+    if (axBundle.length > 0) {
+        return axBundle;
     }
 
     const AiOSPrivateAPI *api = AiOSGetPrivateAPI();

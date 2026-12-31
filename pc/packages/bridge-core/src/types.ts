@@ -131,6 +131,49 @@ export interface ProcessInfo {
   startTime: number;
 }
 
+export interface AxElementNode {
+  ref: string;
+  role: string;
+  label?: string;
+  value?: string;
+  hint?: string;
+  identifier?: string;
+  interactive: boolean;
+  enabled: boolean;
+  selected?: boolean;
+  editable?: boolean;
+  box: OcrBox;
+  center: { x: number; y: number };
+}
+
+export interface AxTreeResult {
+  ok: boolean;
+  elapsedMs: number;
+  axRuntimeLoaded: boolean;
+  appAxEnabled: boolean;
+  automationEnabled: boolean;
+  strategy: string;
+  foregroundApp: string;
+  foregroundLabel: string;
+  foregroundPid: number;
+  activeApps: string[];
+  logicalWidth: number;
+  logicalHeight: number;
+  rawCount: number;
+  count: number;
+  elements: AxElementNode[];
+  error?: string;
+}
+
+export interface AxActionResult {
+  ok: boolean;
+  action?: string;
+  method?: string;
+  element?: AxElementNode;
+  error?: string;
+  detail?: string;
+}
+
 export interface AppInfo {
   bundleId: string;
   name: string;
