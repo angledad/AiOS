@@ -30,7 +30,7 @@ if (process.env.AIOS_DISABLE_WEB !== "1") {
 
 const server = new McpServer({
   name: "aios-iphone-controller",
-  version: "0.3.0",
+  version: "0.4.0",
 });
 
 function jsonText(obj: unknown) {
@@ -793,13 +793,18 @@ server.tool(
     query: z.string().optional().describe("Alternatively match an element directly by label or accessibilityIdentifier"),
     text: z.string().optional().describe("Text to input when action is 'type'"),
     submit: z.boolean().optional().default(false).describe("Press Enter/Search after typing"),
+    useHid: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe("When true, inject a real HID touch at the element's center instead of AX semantic press"),
   },
-  async ({ action, ref, query, text, submit }) => {
+  async ({ action, ref, query, text, submit, useHid }) => {
     try {
       if (!ref && !query) {
         throw new Error("Provide either 'ref' (from iphone_ui_tree) or 'query'.");
       }
-      const res = await bridge.axAction({ action, ref, query, text, submit, source: "mcp" });
+      const res = await bridge.axAction({ action, ref, query, text, submit, useHid, source: "mcp" });
       return jsonText(res);
     } catch (err) {
       return errorResult(err);
@@ -817,6 +822,85 @@ server.tool(
   async ({ x, y }) => {
     try {
       const res = await bridge.getAxElementAt(x, y);
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+server.tool(
+  "iphone_ax_config",
+  "Enable or disable iOS Accessibility/Automation IPC flags on-demand (e.g., disable before playing anti-cheat games or using sensitive apps).",
+  {
+    enabled: z.boolean(),
+  },
+  async ({ enabled }) => {
+    try {
+      const res = await bridge.setAxEnabled(enabled);
+      return jsonText(res);
+    } catch (err) {
+      return errorResult(err);
+    }
+  },
+);
+
+const flowStepSchema = z.object({
+  op: z.enum([
+    "open_app",
+    "open_url",
+    "wait_ax",
+    "assert_ax",
+    "wait_tap_ax",
+    "tap",
+    "tap_text",
+    "swipe",
+    "type",
+    "key",
+    "sleep",
+    "ui_tree",
+  ]),
+  bundleId: z.string().optional(),
+  name: z.string().optional(),
+  url: z.string().optional(),
+  query: z.string().optional(),
+  role: z.string().optional(),
+  matchMode: z.enum(["contains", "exact"]).optional(),
+  index: z.number().int().min(0).optional(),
+  maxY: z.number().optional(),
+  timeoutMs: z.number().int().min(100).max(15000).optional(),
+  pollMs: z.number().int().min(50).max(500).optional(),
+  useHid: z.boolean().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
+  coordSpace: z.enum(["logical", "normalized"]).optional(),
+  durationMs: z.number().int().min(30).max(5000).optional(),
+  direction: z.enum(["up", "down", "left", "right"]).optional(),
+  fromX: z.number().optional(),
+  fromY: z.number().optional(),
+  toX: z.number().optional(),
+  toY: z.number().optional(),
+  text: z.string().optional(),
+  submit: z.boolean().optional(),
+  clearFirst: z.boolean().optional(),
+  key: z.string().optional(),
+  ms: z.number().int().min(10).max(10000).optional(),
+  maxNodes: z.number().int().min(10).max(300).optional(),
+  onlyInteractive: z.boolean().optional(),
+  delayAfterMs: z.number().int().min(0).max(5000).optional(),
+});
+
+server.tool(
+  "iphone_run_flow",
+  "Execute a multi-step UI automation pipeline locally on the iPhone in ONE single fast call with 80ms condition polling (wait_tap_ax, assert_ax, open_app, type, swipe, tap). 5-10x faster than step-by-step cloud round-trips.",
+  {
+    steps: z.array(flowStepSchema).min(1).max(30),
+    returnFinalTree: z.boolean().optional().default(true).describe("Include final AXRuntime UI tree snapshot in response"),
+    stopOnError: z.boolean().optional().default(true),
+  },
+  async ({ steps, returnFinalTree, stopOnError }) => {
+    try {
+      const res = await bridge.runFlow({ steps, returnFinalTree, stopOnError, source: "mcp" });
       return jsonText(res);
     } catch (err) {
       return errorResult(err);

@@ -174,6 +174,72 @@ export interface AxActionResult {
   detail?: string;
 }
 
+export interface FlowStep {
+  op:
+    | "open_app"
+    | "open_url"
+    | "wait_ax"
+    | "assert_ax"
+    | "wait_tap_ax"
+    | "tap"
+    | "tap_text"
+    | "swipe"
+    | "type"
+    | "key"
+    | "sleep"
+    | "ui_tree";
+  bundleId?: string;
+  name?: string;
+  url?: string;
+  query?: string;
+  role?: string;
+  matchMode?: "contains" | "exact";
+  index?: number;
+  maxY?: number;
+  timeoutMs?: number;
+  pollMs?: number;
+  useHid?: boolean;
+  x?: number;
+  y?: number;
+  coordSpace?: CoordSpace;
+  durationMs?: number;
+  direction?: "up" | "down" | "left" | "right";
+  fromX?: number;
+  fromY?: number;
+  toX?: number;
+  toY?: number;
+  text?: string;
+  submit?: boolean;
+  clearFirst?: boolean;
+  key?: string;
+  ms?: number;
+  maxNodes?: number;
+  onlyInteractive?: boolean;
+  delayAfterMs?: number;
+}
+
+export interface FlowStepResult {
+  index: number;
+  op: string;
+  ok: boolean;
+  elapsedMs: number;
+  error?: string;
+  matched?: AxElementNode | OcrItem;
+  method?: string;
+  [k: string]: unknown;
+}
+
+export interface FlowResult {
+  ok: boolean;
+  elapsedMs: number;
+  completedSteps: number;
+  totalSteps: number;
+  results: FlowStepResult[];
+  finalTree?: AxTreeResult;
+  error?: string;
+  message?: string;
+}
+
 export interface AppInfo {
   bundleId: string;
   name: string;

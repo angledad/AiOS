@@ -3,6 +3,7 @@
 #import "AiOSAppControl.h"
 #import "AiOSConfig.h"
 #import "AiOSDataEngine.h"
+#import "AiOSFlowRunner.h"
 #import "AiOSHIDInput.h"
 #import "AiOSScreenCapture.h"
 #import "AiOSVisionOCR.h"
@@ -92,7 +93,7 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
             int nosigpipe = 1;
             setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
 
-            struct timeval tv = { .tv_sec = 15, .tv_usec = 0 };
+            struct timeval tv = { .tv_sec = 30, .tv_usec = 0 };
             setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -175,6 +176,7 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
     else if (statusCode == 401) reason = @"Unauthorized";
     else if (statusCode == 403) reason = @"Forbidden";
     else if (statusCode == 404) reason = @"Not Found";
+    else if (statusCode == 422) reason = @"Unprocessable Entity";
     else if (statusCode == 423) reason = @"Locked";
     else if (statusCode >= 500) reason = @"Internal Server Error";
 
@@ -633,6 +635,20 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
         return;
     }
 
+    if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/ax/config"]) {
+        [self sendJSON:[axEng accessibilityStatus] status:200 fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/ax/config"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        BOOL enabled = json[@"enabled"] ? [json[@"enabled"] boolValue] : YES;
+        NSDictionary *res = [axEng setAccessibilityEnabled:enabled];
+        [cfg recordAction:@"ax_config" detail:(enabled ? @"AX enabled" : @"AX disabled") status:@"ok"];
+        [self sendJSON:res status:200 fd:fd];
+        return;
+    }
+
     // --- Mutating control actions check emergency stop ---
     [cfg reload];
     if (cfg.emergencyStopped) {
@@ -906,11 +922,27 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
         NSString *q = [json[@"query"] isKindOfClass:[NSString class]] ? json[@"query"] : nil;
         NSString *txt = [json[@"text"] isKindOfClass:[NSString class]] ? json[@"text"] : nil;
         BOOL submit = [json[@"submit"] boolValue];
-        NSDictionary *res = [axEng performAction:act onRef:ref orQuery:q text:txt submit:submit];
+        BOOL useHid = [json[@"useHid"] boolValue];
+        NSDictionary *res = [axEng performAction:act onRef:ref orQuery:q text:txt submit:submit useHid:useHid];
         [cfg recordAction:@"ax_action"
                    detail:[NSString stringWithFormat:@"%@ ref=%@ q=%@", act, ref ?: @"-", q ?: @"-"]
                    status:([res[@"ok"] boolValue] ? @"ok" : @"error")];
         [self sendJSON:res status:([res[@"ok"] boolValue] ? 200 : 404) fd:fd];
+        return;
+    }
+
+    if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/flow"]) {
+        NSDictionary *json = [self parseJSONBody:body];
+        NSArray *steps = [json[@"steps"] isKindOfClass:[NSArray class]] ? json[@"steps"] : @[];
+        BOOL returnFinalTree = json[@"returnFinalTree"] ? [json[@"returnFinalTree"] boolValue] : YES;
+        BOOL stopOnError = json[@"stopOnError"] ? [json[@"stopOnError"] boolValue] : YES;
+        NSDictionary *res = [[AiOSFlowRunner sharedRunner] runSteps:steps
+                                                    returnFinalTree:returnFinalTree
+                                                        stopOnError:stopOnError];
+        [cfg recordAction:@"run_flow"
+                   detail:[NSString stringWithFormat:@"%@/%@ steps in %@ms", res[@"completedSteps"], res[@"totalSteps"], res[@"elapsedMs"]]
+                   status:([res[@"ok"] boolValue] ? @"ok" : @"error")];
+        [self sendJSON:res status:([res[@"ok"] boolValue] ? 200 : 422) fd:fd];
         return;
     }
 

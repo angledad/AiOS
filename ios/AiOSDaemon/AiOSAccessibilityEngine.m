@@ -71,6 +71,40 @@ typedef void (*AiOS_AXSSetBool_t)(Boolean);
     }
 }
 
+- (NSDictionary *)setAccessibilityEnabled:(BOOL)enabled {
+    [self.axLock lock];
+    @try {
+        void *libAx = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW | RTLD_GLOBAL);
+        if (libAx) {
+            AiOS_AXSSetBool_t setAppAx = (AiOS_AXSSetBool_t)dlsym(libAx, "_AXSApplicationAccessibilitySetEnabled");
+            AiOS_AXSGetBool_t getAppAx = (AiOS_AXSGetBool_t)dlsym(libAx, "_AXSApplicationAccessibilityEnabled");
+            AiOS_AXSSetBool_t setAuto = (AiOS_AXSSetBool_t)dlsym(libAx, "_AXSSetAutomationEnabled");
+            AiOS_AXSGetBool_t getAuto = (AiOS_AXSGetBool_t)dlsym(libAx, "_AXSAutomationEnabled");
+
+            if (setAppAx) setAppAx(enabled ? true : false);
+            if (setAuto) setAuto(enabled ? true : false);
+
+            self.appAxEnabled = getAppAx ? (getAppAx() ? YES : NO) : enabled;
+            self.automationEnabled = getAuto ? (getAuto() ? YES : NO) : enabled;
+            if (!enabled) {
+                self.initialized = NO;
+            }
+        }
+    } @finally {
+        [self.axLock unlock];
+    }
+    return [self accessibilityStatus];
+}
+
+- (NSDictionary *)accessibilityStatus {
+    return @{
+        @"ok": @YES,
+        @"axRuntimeLoaded": @(self.axRuntimeLoaded),
+        @"appAxEnabled": @(self.appAxEnabled),
+        @"automationEnabled": @(self.automationEnabled),
+    };
+}
+
 #pragma mark - Safe Runtime Helpers
 
 - (nullable id)callObj:(id)target sel:(NSString *)selName {
@@ -556,13 +590,57 @@ typedef void (*AiOS_AXSSetBool_t)(Boolean);
     return @{ @"ok": @YES, @"element": meta ?: @{} };
 }
 
+- (nullable NSDictionary *)findElementMatchingQuery:(NSString *)query
+                                               role:(nullable NSString *)role
+                                          matchMode:(nullable NSString *)matchMode
+                                              index:(NSInteger)index
+                                               maxY:(double)maxY
+                                            outElem:(id _Nullable *_Nullable)outElem {
+    if (query.length == 0 && role.length == 0) return nil;
+    NSDictionary *tree = [self captureUITreeWithMaxNodes:140 onlyInteractive:NO queryFilter:nil];
+    if (![tree[@"ok"] boolValue]) return nil;
+
+    NSArray<NSDictionary *> *elems = tree[@"elements"];
+    NSString *qLower = [query lowercaseString] ?: @"";
+    NSString *roleLower = [role lowercaseString] ?: @"";
+    BOOL exact = [matchMode isEqualToString:@"exact"];
+
+    NSMutableArray<NSDictionary *> *matches = [NSMutableArray array];
+    for (NSDictionary *m in elems) {
+        if (maxY > 0 && [m[@"center"][@"y"] doubleValue] > maxY) continue;
+        if (roleLower.length > 0 && ![[m[@"role"] lowercaseString] isEqualToString:roleLower]) continue;
+
+        if (qLower.length > 0) {
+            NSString *lbl = [m[@"label"] lowercaseString] ?: @"";
+            NSString *val = [m[@"value"] lowercaseString] ?: @"";
+            NSString *ident = [m[@"identifier"] lowercaseString] ?: @"";
+            BOOL hit = exact
+                ? ([lbl isEqualToString:qLower] || [val isEqualToString:qLower] || [ident isEqualToString:qLower])
+                : ([lbl containsString:qLower] || [val containsString:qLower] || [ident containsString:qLower]);
+            if (!hit) continue;
+        }
+        [matches addObject:m];
+    }
+
+    if (matches.count == 0) return nil;
+    NSUInteger idx = (index >= 0 && (NSUInteger)index < matches.count) ? (NSUInteger)index : 0;
+    NSDictionary *chosen = matches[idx];
+    if (outElem) {
+        [self.axLock lock];
+        *outElem = self.refToElement[chosen[@"ref"]];
+        [self.axLock unlock];
+    }
+    return chosen;
+}
+
 #pragma mark - Semantic Actions
 
 - (NSDictionary *)performAction:(NSString *)action
                           onRef:(nullable NSString *)ref
                         orQuery:(nullable NSString *)query
                            text:(nullable NSString *)text
-                         submit:(BOOL)submit {
+                         submit:(BOOL)submit
+                         useHid:(BOOL)useHid {
     if (![self ensureInitialized]) {
         return @{ @"ok": @NO, @"error": @"AXRuntime not available" };
     }
@@ -623,16 +701,26 @@ typedef void (*AiOS_AXSSetBool_t)(Boolean);
     NSString *methodUsed = @"ax";
 
     if ([act isEqualToString:@"press"] || [act isEqualToString:@"tap"] || [act isEqualToString:@"click"]) {
-        ok = [self callBool:targetEl sel:@"press" defaultVal:NO];
-        if (!ok) {
-            methodUsed = @"hid_fallback";
+        if (useHid) {
+            methodUsed = @"hid_direct";
             ok = [[AiOSHIDInput sharedInput] tapAtLogicalPoint:center durationMs:55];
+        } else {
+            ok = [self callBool:targetEl sel:@"press" defaultVal:NO];
+            if (!ok) {
+                methodUsed = @"hid_fallback";
+                ok = [[AiOSHIDInput sharedInput] tapAtLogicalPoint:center durationMs:55];
+            }
         }
     } else if ([act isEqualToString:@"long_press"]) {
-        ok = [self callBool:targetEl sel:@"longPress" defaultVal:NO];
-        if (!ok) {
-            methodUsed = @"hid_fallback";
+        if (useHid) {
+            methodUsed = @"hid_direct";
             ok = [[AiOSHIDInput sharedInput] tapAtLogicalPoint:center durationMs:800];
+        } else {
+            ok = [self callBool:targetEl sel:@"longPress" defaultVal:NO];
+            if (!ok) {
+                methodUsed = @"hid_fallback";
+                ok = [[AiOSHIDInput sharedInput] tapAtLogicalPoint:center durationMs:800];
+            }
         }
     } else if ([act isEqualToString:@"type"] || [act isEqualToString:@"set_value"]) {
         // Focus element via tap first, then insert text

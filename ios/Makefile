@@ -24,6 +24,7 @@ DAEMON_SRCS := $(SHARED_SRCS) \
 	AiOSDaemon/AiOSVisionOCR.m \
 	AiOSDaemon/AiOSHIDInput.m \
 	AiOSDaemon/AiOSAccessibilityEngine.m \
+	AiOSDaemon/AiOSFlowRunner.m \
 	AiOSDaemon/AiOSAppControl.m \
 	AiOSDaemon/AiOSDataEngine.m \
 	AiOSDaemon/AiOSHTTPServer.m \

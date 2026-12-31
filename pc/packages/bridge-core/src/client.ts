@@ -15,6 +15,8 @@ import type {
   CoordSpace,
   DeviceStatus,
   DiscoveredDevice,
+  FlowResult,
+  FlowStep,
   FsEntry,
   FsListResult,
   FsReadResult,
@@ -947,6 +949,7 @@ export class AiOSBridge extends EventEmitter {
     query?: string;
     text?: string;
     submit?: boolean;
+    useHid?: boolean;
     source?: ActionLogEntry["source"];
   }): Promise<AxActionResult> {
     const source = params.source ?? "mcp";
@@ -964,11 +967,81 @@ export class AiOSBridge extends EventEmitter {
       query: params.query,
       text: params.text,
       submit: Boolean(params.submit),
+      useHid: Boolean(params.useHid),
     });
     this.logAction(
       source,
       "ax_action",
       `${params.action} ${params.ref || params.query || ""} -> ${res.method || "ax"}`,
+      res.ok ? "ok" : "error",
+    );
+    return res;
+  }
+
+  async setAxEnabled(enabled: boolean): Promise<{ ok: boolean; axRuntimeLoaded: boolean; appAxEnabled: boolean; automationEnabled: boolean }> {
+    const res = await this.requestJson<{ ok: boolean; axRuntimeLoaded: boolean; appAxEnabled: boolean; automationEnabled: boolean }>(
+      "POST",
+      "/api/v1/ax/config",
+      { enabled },
+    );
+    this.logAction("mcp", "ax_config", `enabled=${enabled}`, "ok");
+    return res;
+  }
+
+  async runFlow(params: {
+    steps: FlowStep[];
+    returnFinalTree?: boolean;
+    stopOnError?: boolean;
+    source?: ActionLogEntry["source"];
+  }): Promise<FlowResult> {
+    const source = params.source ?? "mcp";
+    const cfg = this.configStore.get();
+    if (source !== "web" && cfg.guardrailsEnabled) {
+      for (const s of params.steps) {
+        if (s.op === "open_app" && s.bundleId && cfg.sensitiveApps.includes(s.bundleId)) {
+          await this.enforceGuardrail({
+            source,
+            action: "run_flow:open_app",
+            detail: s.bundleId,
+            foregroundApp: s.bundleId,
+          });
+        }
+        if ((s.op === "wait_tap_ax" || s.op === "tap_text") && s.query) {
+          await this.enforceGuardrail({
+            source,
+            action: `run_flow:${s.op}`,
+            detail: `query="${s.query}"`,
+            targetText: s.query,
+          });
+        }
+      }
+    }
+
+    const conn = await this.resolveConnection();
+    if (!cfg.token) {
+      throw new Error("Not paired with iPhone yet.");
+    }
+    const resp = await fetch(`${conn.baseUrl}/api/v1/flow`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        steps: params.steps,
+        returnFinalTree: params.returnFinalTree ?? true,
+        stopOnError: params.stopOnError ?? true,
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const res = (await resp.json()) as FlowResult;
+    if (res.finalTree?.foregroundApp && this.lastStatus) {
+      this.lastStatus.foregroundApp = res.finalTree.foregroundApp;
+    }
+    this.logAction(
+      source,
+      "run_flow",
+      `${res.completedSteps}/${res.totalSteps} steps in ${res.elapsedMs}ms`,
       res.ok ? "ok" : "error",
     );
     return res;

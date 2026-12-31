@@ -91,11 +91,16 @@ int main(int argc, const char *argv[]) {
         }
 
         signal(SIGPIPE, SIG_IGN);
+        signal(SIGHUP, SIG_IGN);
         signal(SIGTERM, SIG_IGN);
         signal(SIGINT, SIG_IGN);
 
-        // Detach into its own session so swiping AiOS.app away does not terminate the daemon.
+        // Detach into its own session & disconnect inherited UI-app stdio fds so swiping
+        // AiOS.app away never sends SIGHUP/RunningBoard teardown to the background daemon.
         setsid();
+        freopen("/dev/null", "r", stdin);
+        freopen("/dev/null", "w", stdout);
+        freopen("/dev/null", "w", stderr);
 
         // Best-effort Jetsam protection so iOS keeps our background daemon alive cleanly.
         AiOSBypassJetsam();

@@ -71,6 +71,9 @@ static uid_t const kAiOSSystemPersonaId = 99;
         return NO;
     }
 
+    short flags = POSIX_SPAWN_SETSID;
+    posix_spawnattr_setflags(&attr, flags);
+
     const AiOSPrivateAPI *api = AiOSGetPrivateAPI();
     if (api->set_persona_np && api->set_persona_uid_np && api->set_persona_gid_np) {
         api->set_persona_np(&attr, kAiOSSystemPersonaId, kAiOSPersonaFlagsOverride);
