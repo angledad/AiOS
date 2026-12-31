@@ -63,7 +63,7 @@ jobs:
 
       - name: Build AiOS.tipa (arm64 iOS 16+)
         run: |
-          TOOLCHAIN_BIN="$(dirname "$(find "$HOME/ios-cross/toolchain" -type f -name clang | head -n 1)")"
+          TOOLCHAIN_BIN="$(dirname "$(find "$HOME/ios-cross/toolchain" \( -type f -o -type l \) -name clang | head -n 1)")"
           SDK_DIR="$(find "$HOME/ios-cross/sdks" -maxdepth 2 -type d -name 'iPhoneOS*.sdk' | sort | tail -n 1)"
           LDID_BIN="$HOME/ios-cross/bin/ldid"
           if [ ! -x "$LDID_BIN" ] && [ -x "$TOOLCHAIN_BIN/ldid" ]; then
