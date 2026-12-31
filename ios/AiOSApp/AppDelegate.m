@@ -25,15 +25,24 @@ static NSString *const kAiOSActionEmergencyStop = @"AIOS_EMERGENCY_STOP";
     [self setupNotifications];
     [self registerDaemonNotificationBridge];
 
-    // Auto-ensure background daemon is running when user opens AiOS.
+    // Auto-ensure background daemon is running and matches current app version (auto-upgrades old daemon).
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        [[AiOSDaemonLauncher sharedLauncher] startDaemonWithError:nil];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        [[AiOSDaemonLauncher sharedLauncher] ensureLatestDaemonRunningWithError:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(600 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             [self.dashboard refreshState];
         });
     });
 
     return YES;
+}
+
+- (void)applicationWillEnterForeground:(UIApplication *)application {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [[AiOSDaemonLauncher sharedLauncher] ensureLatestDaemonRunningWithError:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(600 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+            [self.dashboard refreshState];
+        });
+    });
 }
 
 - (void)setupNotifications {

@@ -12,6 +12,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Starts aios-daemon detached as a background system daemon.
 - (BOOL)startDaemonWithError:(NSError *_Nullable *_Nullable)error;
 
+/// Checks if running daemon matches current kAiOSVersion; if outdated, stops and restarts automatically.
+- (BOOL)ensureLatestDaemonRunningWithError:(NSError *_Nullable *_Nullable)error;
+
 /// Cleanly terminates the running aios-daemon process.
 - (BOOL)stopDaemon;
 

@@ -129,6 +129,63 @@ static uid_t const kAiOSSystemPersonaId = 99;
     return YES;
 }
 
+- (nullable NSString *)runningDaemonVersion {
+    AiOSConfig *cfg = [AiOSConfig sharedConfig];
+    [cfg reload];
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return nil;
+
+    struct timeval tv = { .tv_sec = 0, .tv_usec = 500000 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(cfg.port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return nil;
+    }
+
+    const char *req = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    send(fd, req, strlen(req), 0);
+
+    NSMutableData *buf = [NSMutableData data];
+    uint8_t chunk[1024];
+    ssize_t n = 0;
+    while ((n = recv(fd, chunk, sizeof(chunk), 0)) > 0 && buf.length < 16384) {
+        [buf appendBytes:chunk length:(size_t)n];
+    }
+    close(fd);
+
+    NSData *sep = [@"\r\n\r\n" dataUsingEncoding:NSUTF8StringEncoding];
+    NSRange r = [buf rangeOfData:sep options:0 range:NSMakeRange(0, buf.length)];
+    if (r.location == NSNotFound) return nil;
+
+    NSData *body = [buf subdataWithRange:NSMakeRange(r.location + r.length, buf.length - r.location - r.length)];
+    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:body options:0 error:nil];
+    if ([json isKindOfClass:[NSDictionary class]] && [json[@"version"] isKindOfClass:[NSString class]]) {
+        return json[@"version"];
+    }
+    return nil;
+}
+
+- (BOOL)ensureLatestDaemonRunningWithError:(NSError *_Nullable *_Nullable)error {
+    NSString *runningVer = [self runningDaemonVersion];
+    if (runningVer && [runningVer isEqualToString:kAiOSVersion]) {
+        return YES;
+    }
+    if (runningVer || [self isDaemonRunning]) {
+        [self stopDaemon];
+        usleep(350000);
+    }
+    return [self startDaemonWithError:error];
+}
+
 - (BOOL)startDaemonWithError:(NSError *_Nullable *_Nullable)error {
     if ([self isDaemonRunning]) {
         return YES;
