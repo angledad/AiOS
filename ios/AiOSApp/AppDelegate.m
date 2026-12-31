@@ -1,7 +1,9 @@
 #import "AppDelegate.h"
+#import "AiOSAppRemoteFallback.h"
 #import "AiOSConfig.h"
 #import "AiOSDaemonLauncher.h"
 #import "AiOSDashboardViewController.h"
+#import "AiOSRemoteViewController.h"
 #import <UserNotifications/UserNotifications.h>
 #import <notify.h>
 
@@ -11,15 +13,29 @@ static NSString *const kAiOSActionEmergencyStop = @"AIOS_EMERGENCY_STOP";
 @interface AppDelegate () <UNUserNotificationCenterDelegate>
 @property (nonatomic, assign) int darwinNotifyToken;
 @property (nonatomic, strong, nullable) AiOSDashboardViewController *dashboard;
+@property (nonatomic, strong, nullable) AiOSRemoteViewController *remoteVC;
 @end
 
 @implementation AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+
     self.dashboard = [[AiOSDashboardViewController alloc] init];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:self.dashboard];
-    self.window.rootViewController = nav;
+    UINavigationController *bridgeNav = [[UINavigationController alloc] initWithRootViewController:self.dashboard];
+    bridgeNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"控机桥"
+                                                         image:[UIImage systemImageNamed:@"iphone.radiowaves.left.and.right"]
+                                                           tag:0];
+
+    self.remoteVC = [[AiOSRemoteViewController alloc] init];
+    UINavigationController *remoteNav = [[UINavigationController alloc] initWithRootViewController:self.remoteVC];
+    remoteNav.tabBarItem = [[UITabBarItem alloc] initWithTitle:@"蓝牙遥控"
+                                                         image:[UIImage systemImageNamed:@"appletvremote.gen4"]
+                                                           tag:1];
+
+    UITabBarController *tabs = [[UITabBarController alloc] init];
+    tabs.viewControllers = @[bridgeNav, remoteNav];
+    self.window.rootViewController = tabs;
     [self.window makeKeyAndVisible];
 
     [self setupNotifications];
@@ -28,8 +44,10 @@ static NSString *const kAiOSActionEmergencyStop = @"AIOS_EMERGENCY_STOP";
     // Auto-ensure background daemon is running and matches current app version (auto-upgrades old daemon).
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [[AiOSDaemonLauncher sharedLauncher] ensureLatestDaemonRunningWithError:nil];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(600 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(800 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             [self.dashboard refreshState];
+            [self.remoteVC refreshState];
+            [[AiOSAppRemoteFallback shared] syncWithDaemonStatus:nil];
         });
     });
 
@@ -41,6 +59,8 @@ static NSString *const kAiOSActionEmergencyStop = @"AIOS_EMERGENCY_STOP";
         [[AiOSDaemonLauncher sharedLauncher] ensureLatestDaemonRunningWithError:nil];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(600 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             [self.dashboard refreshState];
+            [self.remoteVC refreshState];
+            [[AiOSAppRemoteFallback shared] syncWithDaemonStatus:nil];
         });
     });
 }

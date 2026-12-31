@@ -34,6 +34,10 @@
 	<true/>
 	<key>com.apple.backboardd.launchapplications</key>
 	<true/>
+	<key>com.apple.backboardd.send-hid-events</key>
+	<true/>
+	<key>com.apple.bluetooth.system</key>
+	<true/>
 	<key>com.apple.frontboard.launchapplications</key>
 	<true/>
 	<key>com.apple.frontboard.layoutmonitor</key>
@@ -45,6 +49,10 @@
 	<key>com.apple.accessibility.automation.client</key>
 	<true/>
 	<key>com.apple.accessibility.AccessibilityUIServer</key>
+	<true/>
+	<key>com.apple.private.accessibility.backboard</key>
+	<true/>
+	<key>com.apple.private.accessibility.events</key>
 	<true/>
 	<key>com.apple.accessibility.physicalinteraction.client</key>
 	<true/>
@@ -144,6 +152,11 @@
 		<string>com.apple.accessibility.AXSystemAppServer</string>
 		<string>com.apple.accessibility.AccessibilityUIServer</string>
 		<string>com.apple.accessibility.heard</string>
+		<string>com.apple.server.bluetooth</string>
+		<string>com.apple.server.bluetooth.le.att.xpc</string>
+		<string>com.apple.server.bluetooth.general.xpc</string>
+		<string>com.apple.BTServer.le</string>
+		<string>com.apple.BTServer.map</string>
 	</array>
 	<key>file-read-data</key>
 	<true/>

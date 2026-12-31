@@ -28,5 +28,7 @@
 	<true/>
 	<key>com.apple.developer.usernotifications.time-sensitive</key>
 	<true/>
+	<key>com.apple.bluetooth.system</key>
+	<true/>
 </dict>
 </plist>

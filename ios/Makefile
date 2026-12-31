@@ -27,12 +27,15 @@ DAEMON_SRCS := $(SHARED_SRCS) \
 	AiOSDaemon/AiOSFlowRunner.m \
 	AiOSDaemon/AiOSAppControl.m \
 	AiOSDaemon/AiOSDataEngine.m \
+	AiOSDaemon/AiOSRemoteController.m \
 	AiOSDaemon/AiOSHTTPServer.m \
 	AiOSDaemon/main.m
 
 APP_SRCS := $(SHARED_SRCS) \
 	AiOSApp/AiOSDaemonLauncher.m \
+	AiOSApp/AiOSAppRemoteFallback.m \
 	AiOSApp/AiOSDashboardViewController.m \
+	AiOSApp/AiOSRemoteViewController.m \
 	AiOSApp/AppDelegate.m \
 	AiOSApp/main.m
 
@@ -40,6 +43,7 @@ DAEMON_FRAMEWORKS := -framework Foundation \
 	-framework Security \
 	-framework UIKit \
 	-framework CoreGraphics \
+	-framework CoreBluetooth \
 	-framework ImageIO \
 	-framework IOSurface \
 	-framework QuartzCore \
@@ -54,6 +58,8 @@ DAEMON_FRAMEWORKS := -framework Foundation \
 APP_FRAMEWORKS := -framework Foundation \
 	-framework Security \
 	-framework UIKit \
+	-framework CoreBluetooth \
+	-framework AVFoundation \
 	-framework UserNotifications \
 	-framework QuartzCore
 

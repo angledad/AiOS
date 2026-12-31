@@ -159,7 +159,30 @@ static uint32_t const kHIDPageConsumer = 0x0C;
     return YES;
 }
 
+- (BOOL)doubleTapAtLogicalPoint:(CGPoint)point {
+    if (!self.hidClient) return NO;
+    double nx = fmin(1.0, fmax(0.0, point.x / MAX(1.0, self.logicalSize.width)));
+    double ny = fmin(1.0, fmax(0.0, point.y / MAX(1.0, self.logicalSize.height)));
+
+    dispatch_sync(self.hidQueue, ^{
+        for (int i = 0; i < 2; i++) {
+            [self sendTouchNormalizedX:nx y:ny touching:YES moved:NO];
+            usleep(35000);
+            [self sendTouchNormalizedX:nx y:ny touching:NO moved:NO];
+            if (i == 0) usleep(75000);
+        }
+    });
+    return YES;
+}
+
 - (BOOL)swipeFromLogical:(CGPoint)fromPoint toLogical:(CGPoint)toPoint durationMs:(NSInteger)durationMs {
+    return [self swipeFromLogical:fromPoint toLogical:toPoint durationMs:durationMs stopMomentum:NO];
+}
+
+- (BOOL)swipeFromLogical:(CGPoint)fromPoint
+               toLogical:(CGPoint)toPoint
+              durationMs:(NSInteger)durationMs
+            stopMomentum:(BOOL)stopMomentum {
     if (!self.hidClient) return NO;
     double x0 = fmin(1.0, fmax(0.0, fromPoint.x / MAX(1.0, self.logicalSize.width)));
     double y0 = fmin(1.0, fmax(0.0, fromPoint.y / MAX(1.0, self.logicalSize.height)));
@@ -180,6 +203,10 @@ static uint32_t const kHIDPageConsumer = 0x0C;
             double cy = y0 + (y1 - y0) * ease;
             [self sendTouchNormalizedX:cx y:cy touching:YES moved:YES];
             usleep(stepUs);
+        }
+        if (stopMomentum) {
+            // Brief settle hold at target prevents ballistic UIScrollView overshoot while reading comments.
+            usleep(55000);
         }
         [self sendTouchNormalizedX:x1 y:y1 touching:NO moved:NO];
     });

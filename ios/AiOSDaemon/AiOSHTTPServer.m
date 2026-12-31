@@ -5,6 +5,7 @@
 #import "AiOSDataEngine.h"
 #import "AiOSFlowRunner.h"
 #import "AiOSHIDInput.h"
+#import "AiOSRemoteController.h"
 #import "AiOSScreenCapture.h"
 #import "AiOSVisionOCR.h"
 #import <arpa/inet.h>
@@ -97,9 +98,10 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
             setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
+            BOOL isLoopback = (clientAddr.sin_addr.s_addr == htonl(INADDR_LOOPBACK));
             dispatch_async(weakSelf.clientQueue, ^{
                 @autoreleasepool {
-                    [weakSelf handleClientSocket:clientFd];
+                    [weakSelf handleClientSocket:clientFd isLoopback:isLoopback];
                 }
             });
         }
@@ -236,7 +238,7 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
 
 #pragma mark - Request Handling
 
-- (void)handleClientSocket:(int)fd {
+- (void)handleClientSocket:(int)fd isLoopback:(BOOL)isLoopback {
     NSMutableData *buffer = [NSMutableData data];
     uint8_t chunk[4096];
     NSRange headerEnd = NSMakeRange(NSNotFound, 0);
@@ -320,7 +322,7 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
         return;
     }
 
-    [self routeMethod:method path:path query:query headers:headers body:body fd:fd];
+    [self routeMethod:method path:path query:query headers:headers body:body isLoopback:isLoopback fd:fd];
     close(fd);
 }
 
@@ -335,6 +337,7 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
               query:(NSDictionary<NSString *, NSString *> *)query
             headers:(NSDictionary<NSString *, NSString *> *)headers
                body:(NSData *)body
+         isLoopback:(BOOL)isLoopback
                  fd:(int)fd {
     AiOSConfig *cfg = [AiOSConfig sharedConfig];
     AiOSAppControl *appCtrl = [AiOSAppControl sharedControl];
@@ -370,6 +373,70 @@ static NSUInteger const kAiOSMaxBodyBytes = 32 * 1024 * 1024;
             @"token": token,
             @"status": [appCtrl deviceStatusWithStartTime:self.startTime],
         } status:200 fd:fd];
+        return;
+    }
+
+    // --- Bluetooth Remote endpoints (loopback-accessible by AiOS.app even when unpaired, or via Bearer auth) ---
+    if ([path hasPrefix:@"/api/v1/remote/"]) {
+        if (!isLoopback && ![self isAuthorizedWithHeaders:headers query:query]) {
+            [self sendJSON:@{@"error": @"unauthorized"} status:401 fd:fd];
+            return;
+        }
+        AiOSRemoteController *remote = [AiOSRemoteController sharedController];
+
+        if ([method isEqualToString:@"GET"] && [path isEqualToString:@"/api/v1/remote/status"]) {
+            [self sendJSON:[remote statusDictionary] status:200 fd:fd];
+            return;
+        }
+        if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/remote/config"]) {
+            NSDictionary *json = [self parseJSONBody:body];
+            [cfg reload];
+            if (json[@"enabled"]) cfg.remoteEnabled = [json[@"enabled"] boolValue];
+            if (json[@"edgeMargin"]) {
+                double v = [json[@"edgeMargin"] doubleValue];
+                if (v >= 0.05 && v <= 0.30) cfg.remoteEdgeMargin = v;
+            }
+            if (json[@"swipeDuration"]) {
+                double v = [json[@"swipeDuration"] doubleValue];
+                if (v >= 0.08 && v <= 0.35) cfg.remoteSwipeDuration = v;
+            }
+            if (json[@"commentScrollRatio"]) {
+                double v = [json[@"commentScrollRatio"] doubleValue];
+                if (v >= 0.20 && v <= 0.50) cfg.remoteCommentScrollRatio = v;
+            }
+            [cfg save];
+            [remote reloadConfig];
+            [self sendJSON:[remote statusDictionary] status:200 fd:fd];
+            return;
+        }
+        if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/remote/reconnect"]) {
+            [remote triggerReconnect];
+            [self sendJSON:[remote statusDictionary] status:200 fd:fd];
+            return;
+        }
+        if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/remote/clear-logs"]) {
+            [remote clearLogs];
+            [self sendJSON:@{@"ok": @YES} status:200 fd:fd];
+            return;
+        }
+        if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/remote/app-state"]) {
+            NSDictionary *json = [self parseJSONBody:body];
+            [remote updateAppFallbackStatus:[json[@"active"] boolValue]
+                                  connected:[json[@"connected"] boolValue]
+                             peripheralName:([json[@"peripheralName"] isKindOfClass:[NSString class]] ? json[@"peripheralName"] : nil)
+                                 statusText:([json[@"statusText"] isKindOfClass:[NSString class]] ? json[@"statusText"] : nil)];
+            [self sendJSON:@{@"ok": @YES} status:200 fd:fd];
+            return;
+        }
+        if ([method isEqualToString:@"POST"] && [path isEqualToString:@"/api/v1/remote/key"]) {
+            NSDictionary *json = [self parseJSONBody:body];
+            uint8_t code = (uint8_t)[json[@"keyCode"] unsignedIntValue];
+            NSString *src = [json[@"source"] isKindOfClass:[NSString class]] ? json[@"source"] : @"api";
+            NSDictionary *res = [remote handleKeyCode:code source:src];
+            [self sendJSON:res status:200 fd:fd];
+            return;
+        }
+        [self sendJSON:@{@"error": @"not_found", @"path": path} status:404 fd:fd];
         return;
     }
 

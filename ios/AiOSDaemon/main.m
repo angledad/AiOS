@@ -2,6 +2,7 @@
 #import "AiOSConfig.h"
 #import "AiOSHTTPServer.h"
 #import "AiOSPrivateAPIs.h"
+#import "AiOSRemoteController.h"
 #import <Foundation/Foundation.h>
 #import <signal.h>
 #import <sys/stat.h>
@@ -109,6 +110,7 @@ int main(int argc, const char *argv[]) {
         dispatch_queue_t sigQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
         dispatch_source_t termSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, sigQueue);
         dispatch_source_set_event_handler(termSrc, ^{
+            [[AiOSRemoteController sharedController] stop];
             if (gServer) [gServer stop];
             unlink(kAiOSDaemonPidPath.UTF8String);
             _exit(0);
@@ -117,6 +119,7 @@ int main(int argc, const char *argv[]) {
 
         dispatch_source_t intSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, sigQueue);
         dispatch_source_set_event_handler(intSrc, ^{
+            [[AiOSRemoteController sharedController] stop];
             if (gServer) [gServer stop];
             unlink(kAiOSDaemonPidPath.UTF8String);
             _exit(0);
@@ -135,6 +138,9 @@ int main(int argc, const char *argv[]) {
 
         // Initialize FrontBoard display layout monitor immediately for live foreground app tracking.
         [[AiOSAppControl sharedControl] startLayoutMonitor];
+
+        // Start always-on Bluetooth Remote controller (auto-connects Chromecast Remote when enabled).
+        [[AiOSRemoteController sharedController] start];
 
         gServer = [[AiOSHTTPServer alloc] initWithPort:cfg.port];
         NSError *err = nil;

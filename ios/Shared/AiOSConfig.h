@@ -2,13 +2,14 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-static NSString *const kAiOSVersion = @"0.4.0";
+static NSString *const kAiOSVersion = @"0.5.0";
 static uint16_t const kAiOSDefaultPort = 8765;
 static NSString *const kAiOSConfigPath = @"/var/mobile/Library/Preferences/com.aios.controller.json";
 static NSString *const kAiOSDaemonPidPath = @"/var/mobile/Library/Caches/com.aios.daemon.pid";
 static NSString *const kAiOSDaemonLogPath = @"/var/mobile/Library/Caches/com.aios.daemon.log";
 static NSString *const kAiOSNotifyEventPath = @"/var/mobile/Library/Caches/com.aios.last_notify.json";
 static NSString *const kAiOSNotifyDarwinName = @"com.aios.controller.notify";
+static NSString *const kAiOSRemoteConfigDarwinName = @"com.aios.controller.remote_config";
 
 @interface AiOSConfig : NSObject
 
@@ -22,6 +23,12 @@ static NSString *const kAiOSNotifyDarwinName = @"com.aios.controller.notify";
 @property (nonatomic, assign) BOOL notificationsEnabled;
 @property (nonatomic, strong) NSArray<NSString *> *sensitiveApps;
 @property (nonatomic, strong) NSArray<NSString *> *highRiskKeywords;
+
+// Bluetooth Remote (merged TrollRemote) preferences
+@property (nonatomic, assign) BOOL remoteEnabled;
+@property (nonatomic, assign) double remoteEdgeMargin;
+@property (nonatomic, assign) double remoteSwipeDuration;
+@property (nonatomic, assign) double remoteCommentScrollRatio;
 
 + (instancetype)sharedConfig;
 

@@ -53,6 +53,10 @@ static NSUInteger const kAiOSMaxActions = 100;
         _notificationsEnabled = YES;
         _sensitiveApps = [AiOSConfig defaultSensitiveApps];
         _highRiskKeywords = [AiOSConfig defaultHighRiskKeywords];
+        _remoteEnabled = YES;
+        _remoteEdgeMargin = 0.12;
+        _remoteSwipeDuration = 0.16;
+        _remoteCommentScrollRatio = 0.36;
         [self reload];
         [self loadActionsLocked];
     }
@@ -112,6 +116,21 @@ static NSUInteger const kAiOSMaxActions = 100;
         if ([dict[@"highRiskKeywords"] isKindOfClass:[NSArray class]]) {
             _highRiskKeywords = dict[@"highRiskKeywords"];
         }
+        if ([dict[@"remoteEnabled"] isKindOfClass:[NSNumber class]]) {
+            _remoteEnabled = [dict[@"remoteEnabled"] boolValue];
+        }
+        if ([dict[@"remoteEdgeMargin"] isKindOfClass:[NSNumber class]]) {
+            double v = [dict[@"remoteEdgeMargin"] doubleValue];
+            if (v >= 0.05 && v <= 0.30) _remoteEdgeMargin = v;
+        }
+        if ([dict[@"remoteSwipeDuration"] isKindOfClass:[NSNumber class]]) {
+            double v = [dict[@"remoteSwipeDuration"] doubleValue];
+            if (v >= 0.08 && v <= 0.35) _remoteSwipeDuration = v;
+        }
+        if ([dict[@"remoteCommentScrollRatio"] isKindOfClass:[NSNumber class]]) {
+            double v = [dict[@"remoteCommentScrollRatio"] doubleValue];
+            if (v >= 0.20 && v <= 0.50) _remoteCommentScrollRatio = v;
+        }
     } @finally {
         [self.lock unlock];
     }
@@ -135,6 +154,10 @@ static NSUInteger const kAiOSMaxActions = 100;
     dict[@"notificationsEnabled"] = @(self.notificationsEnabled);
     dict[@"sensitiveApps"] = self.sensitiveApps ?: [AiOSConfig defaultSensitiveApps];
     dict[@"highRiskKeywords"] = self.highRiskKeywords ?: [AiOSConfig defaultHighRiskKeywords];
+    dict[@"remoteEnabled"] = @(self.remoteEnabled);
+    dict[@"remoteEdgeMargin"] = @(self.remoteEdgeMargin);
+    dict[@"remoteSwipeDuration"] = @(self.remoteSwipeDuration);
+    dict[@"remoteCommentScrollRatio"] = @(self.remoteCommentScrollRatio);
 
     NSError *err = nil;
     NSData *json = [NSJSONSerialization dataWithJSONObject:dict options:NSJSONWritingPrettyPrinted error:&err];
