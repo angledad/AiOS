@@ -9,6 +9,7 @@
 #import <objc/runtime.h>
 
 static NSString *const kDouyinBundleId = @"com.ss.iphone.ugc.Aweme";
+static NSString *const kHongguoBundleId = @"com.phoenix.video";
 static NSString *const kAiOSAppBundleId = @"com.aios.controller";
 
 static uint8_t const kKeyUp      = 0x03;
@@ -33,11 +34,12 @@ static uint8_t const kKeyYouTube = 0x0E;
 @property (nonatomic, copy, nullable) NSString *appBlePeripheralName;
 @property (nonatomic, copy, nullable) NSString *appBleStatusText;
 
-// Foreground + Douyin comment state machine
+// Foreground + Douyin / Hongguo state machine
 @property (nonatomic, assign) NSTimeInterval lastKeyTimestamp;
 @property (nonatomic, copy, nullable) NSString *lastForegroundBundleId;
 @property (nonatomic, assign) NSTimeInterval lastForegroundCheckTs;
 @property (nonatomic, assign) BOOL douyinInCommentMode;
+@property (nonatomic, assign) BOOL hongguoInSeriesMode;
 @property (nonatomic, assign) NSTimeInterval lastCommentStateSyncTs;
 @property (nonatomic, assign) CGFloat cachedDrawerTopY;
 @property (nonatomic, assign) CGFloat cachedInputBarTopY;
@@ -357,8 +359,13 @@ static uint8_t const kKeyYouTube = 0x0E;
         bid = [[AiOSAppControl sharedControl] foregroundAppBundleId];
     }
     if (bid.length > 0) {
-        if (![bid isEqualToString:kDouyinBundleId]) {
+        if (![bid isEqualToString:kDouyinBundleId] && ![bid isEqualToString:kHongguoBundleId]) {
             self.douyinInCommentMode = NO;
+            self.hongguoInSeriesMode = NO;
+        } else if (self.lastForegroundBundleId.length > 0 && ![bid isEqualToString:self.lastForegroundBundleId]) {
+            self.douyinInCommentMode = NO;
+            self.hongguoInSeriesMode = NO;
+            self.lastCommentStateSyncTs = 0;
         }
         self.lastForegroundBundleId = bid;
         self.lastForegroundCheckTs = now;
@@ -425,6 +432,9 @@ static uint8_t const kKeyYouTube = 0x0E;
     // 4. Route by App Profile
     if ([fgApp isEqualToString:kDouyinBundleId]) {
         return [self handleDouyinKeyCode:code config:cfg];
+    }
+    if ([fgApp isEqualToString:kHongguoBundleId]) {
+        return [self handleHongguoKeyCode:code config:cfg];
     }
     return [self handleGeneralAppKeyCode:code foregroundApp:fgApp config:cfg];
 }
@@ -630,6 +640,411 @@ static uint8_t const kKeyYouTube = 0x0E;
     return @{@"ok": @YES, @"unmapped": @YES, @"action": msg};
 }
 
+#pragma mark - Hongguo Short Drama (com.phoenix.video) AX Inspection & Routing
+
+- (NSDictionary *)inspectHongguoUIState {
+    AiOSAccessibilityEngine *ax = [AiOSAccessibilityEngine sharedEngine];
+    NSDictionary *tree = [ax captureUITreeWithMaxNodes:150 onlyInteractive:NO queryFilter:nil];
+    CGSize logicalSize = [AiOSHIDInput sharedInput].logicalScreenSize;
+    CGFloat logW = MAX(1.0, logicalSize.width);
+    CGFloat logH = MAX(1.0, logicalSize.height);
+
+    BOOL drawerOpen = NO;
+    CGFloat drawerTopY = logH * 0.43;
+    CGFloat inputBarTopY = logH * 0.90;
+    BOOL foundDrawerTop = NO;
+    BOOL foundInputTop = NO;
+
+    BOOL hasDrawerCloseBtn = NO;
+    CGPoint drawerCloseCenter = CGPointMake(logW * 0.065, logH * 0.425);
+
+    BOOL hasSeriesMarker = NO;
+    BOOL hasFeedMarker = NO;
+    BOOL hasTopLeftBackBtn = NO;
+    CGPoint topLeftBackCenter = CGPointMake(logW * 0.074, logH * 0.087); // (32, 81) on 430x932
+
+    BOOL hasExplicitCommentBtn = NO;
+    CGPoint explicitCommentCenter = CGPointZero;
+    NSMutableArray<NSDictionary *> *rightRailBtns = [NSMutableArray array];
+
+    NSArray<NSDictionary *> *elems = [tree[@"elements"] isKindOfClass:[NSArray class]] ? tree[@"elements"] : @[];
+
+    for (NSDictionary *el in elems) {
+        NSString *label = [el[@"label"] isKindOfClass:[NSString class]] ? el[@"label"] : @"";
+        NSString *role = [el[@"role"] isKindOfClass:[NSString class]] ? el[@"role"] : @"";
+        NSDictionary *box = el[@"box"];
+        NSDictionary *center = el[@"center"];
+        CGFloat by = [box[@"y"] doubleValue];
+        CGFloat bw = [box[@"w"] doubleValue];
+        CGFloat bh = [box[@"h"] doubleValue];
+        CGFloat cx = [center[@"x"] doubleValue];
+        CGFloat cy = [center[@"y"] doubleValue];
+
+        // 1. Comment drawer markers verified on Hongguo 7.3.1
+        if ([label isEqualToString:@"community short video close"]) {
+            drawerOpen = YES;
+            hasDrawerCloseBtn = YES;
+            drawerCloseCenter = CGPointMake(cx, cy);
+            CGFloat bottom = by + bh;
+            if (!foundDrawerTop || bottom > drawerTopY) {
+                drawerTopY = bottom;
+                foundDrawerTop = YES;
+            }
+        }
+        if ([label containsString:@"条评论"] && by > logH * 0.20 && by < logH * 0.55) {
+            drawerOpen = YES;
+            CGFloat bottom = by + bh;
+            if (!foundDrawerTop || bottom > drawerTopY) {
+                drawerTopY = bottom;
+                foundDrawerTop = YES;
+            }
+        }
+        if ([label containsString:@"有趣评论"] || [label containsString:@"不如你也来一条"] ||
+            [label containsString:@"发条评论"] || [label containsString:@"说点什么"]) {
+            drawerOpen = YES;
+            if (!foundInputTop || by < inputBarTopY) {
+                inputBarTopY = by;
+                foundInputTop = YES;
+            }
+        }
+
+        // 2. Series Player vs Recommend Feed markers
+        if (([label isEqualToString:@"选集"] && by > logH * 0.78) ||
+            ([label isEqualToString:@"倍速"] && by < logH * 0.16) ||
+            ([label containsString:@"免费观看"] && by > logH * 0.78)) {
+            hasSeriesMarker = YES;
+        }
+        if (([label containsString:@"观看完整短剧"] && by > logH * 0.72) ||
+            (by > logH * 0.83 && ([label isEqualToString:@"剧场"] || [label isEqualToString:@"福利"] || [label isEqualToString:@"首页"]))) {
+            hasFeedMarker = YES;
+        }
+
+        // Top-left back button in Series Player / secondary pages (often unlabeled 24x24 icon at (32, 81))
+        if (!hasTopLeftBackBtn && [role isEqualToString:@"button"] &&
+            cx < logW * 0.18 && cy > 40.0 && cy < logH * 0.15 && bw <= 64.0 && bh <= 64.0) {
+            hasTopLeftBackBtn = YES;
+            topLeftBackCenter = CGPointMake(cx, cy);
+        }
+
+        // Right-rail interaction buttons (Like, Comment, Collect)
+        if ([role isEqualToString:@"button"] && cx > logW * 0.82 && cy > logH * 0.48 && cy < logH * 0.82 && bh <= 52.0 && bw <= 80.0) {
+            if ([label isEqualToString:@"评论"] || [label containsString:@"评论"]) {
+                hasExplicitCommentBtn = YES;
+                explicitCommentCenter = CGPointMake(cx, cy);
+            }
+            [rightRailBtns addObject:el];
+        }
+    }
+
+    BOOL inSeries = hasSeriesMarker || (hasTopLeftBackBtn && !hasFeedMarker);
+
+    // Resolve comment button on right rail: explicit "评论" label first, else 2nd right-rail button (between Like & Collect)
+    CGPoint commentBtnCenter = CGPointMake(logW * 0.923, inSeries ? (logH * 0.717) : (logH * 0.669));
+    BOOL hasCommentBtn = NO;
+    if (hasExplicitCommentBtn) {
+        hasCommentBtn = YES;
+        commentBtnCenter = explicitCommentCenter;
+    } else if (rightRailBtns.count >= 2) {
+        [rightRailBtns sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            double ya = [a[@"center"][@"y"] doubleValue];
+            double yb = [b[@"center"][@"y"] doubleValue];
+            if (ya < yb) return NSOrderedAscending;
+            if (ya > yb) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+        NSDictionary *midBtn = rightRailBtns[1];
+        hasCommentBtn = YES;
+        commentBtnCenter = CGPointMake([midBtn[@"center"][@"x"] doubleValue],
+                                       [midBtn[@"center"][@"y"] doubleValue]);
+    }
+
+    // Collect folded replies when Hongguo comment drawer is open
+    NSMutableArray<NSDictionary *> *foldedButtons = [NSMutableArray array];
+    if (drawerOpen) {
+        CGFloat minY = drawerTopY + 4.0;
+        CGFloat maxY = inputBarTopY - 4.0;
+        for (NSDictionary *el in elems) {
+            NSString *label = [el[@"label"] isKindOfClass:[NSString class]] ? el[@"label"] : @"";
+            if (label.length == 0 || [label containsString:@"收起"]) continue;
+            BOOL isExpandReply = ([label containsString:@"展开"] && ([label containsString:@"回复"] || [label containsString:@"更多"])) ||
+                                 ([label containsString:@"查看"] && [label containsString:@"回复"]);
+            if (!isExpandReply) continue;
+
+            NSDictionary *box = el[@"box"];
+            CGFloat by = [box[@"y"] doubleValue];
+            CGFloat bh = [box[@"h"] doubleValue];
+            CGFloat bw = [box[@"w"] doubleValue];
+            if (bw < 20.0 || bh < 6.0) continue;
+            if (by < minY || (by + bh) > maxY) continue;
+            [foldedButtons addObject:el];
+        }
+        [foldedButtons sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            double ya = [a[@"center"][@"y"] doubleValue];
+            double yb = [b[@"center"][@"y"] doubleValue];
+            if (ya < yb) return NSOrderedAscending;
+            if (ya > yb) return NSOrderedDescending;
+            return NSOrderedSame;
+        }];
+    }
+
+    return @{
+        @"drawerOpen": @(drawerOpen),
+        @"drawerTopY": @(drawerTopY),
+        @"inputBarTopY": @(inputBarTopY),
+        @"hasDrawerCloseBtn": @(hasDrawerCloseBtn),
+        @"drawerCloseX": @(drawerCloseCenter.x),
+        @"drawerCloseY": @(drawerCloseCenter.y),
+        @"inSeries": @(inSeries),
+        @"hasTopLeftBackBtn": @(hasTopLeftBackBtn),
+        @"topLeftBackX": @(topLeftBackCenter.x),
+        @"topLeftBackY": @(topLeftBackCenter.y),
+        @"hasCommentBtn": @(hasCommentBtn),
+        @"commentBtnX": @(commentBtnCenter.x),
+        @"commentBtnY": @(commentBtnCenter.y),
+        @"foldedButtons": foldedButtons,
+    };
+}
+
+- (NSDictionary *)handleHongguoKeyCode:(uint8_t)code config:(AiOSConfig *)cfg {
+    AiOSHIDInput *hid = [AiOSHIDInput sharedInput];
+    CGSize sz = hid.logicalScreenSize;
+    CGFloat w = sz.width;
+    CGFloat h = sz.height;
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    NSString *msg = nil;
+
+    // Right key (0x06): On Recommend Feed -> left-swipe into full drama series; disabled in series/comments
+    if (code == kKeyRight) {
+        NSDictionary *st = [self inspectHongguoUIState];
+        BOOL open = [st[@"drawerOpen"] boolValue];
+        BOOL inSeries = [st[@"inSeries"] boolValue];
+        self.douyinInCommentMode = open;
+        self.hongguoInSeriesMode = inSeries;
+        self.lastCommentStateSyncTs = now;
+
+        if (open) {
+            msg = @"右 → → 评论区防误触已忽略";
+            [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:YES];
+            return @{@"ok": @YES, @"ignored": @YES, @"action": msg};
+        }
+        if (inSeries) {
+            msg = @"右 → → 已在系列播放中（防误触）";
+            [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:NO];
+            return @{@"ok": @YES, @"ignored": @YES, @"action": msg};
+        }
+        // Left-swipe enters full drama series cleanly (verified on Hongguo 7.3.1)
+        [hid swipeFromLogical:CGPointMake(w * 0.82, h * 0.48)
+                    toLogical:CGPointMake(w * 0.18, h * 0.48)
+                   durationMs:200
+                 stopMomentum:NO];
+        self.hongguoInSeriesMode = YES;
+        msg = @"右 → → 左滑进入完整系列";
+        [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:NO];
+        return @{@"ok": @YES, @"action": msg, @"inSeries": @YES};
+    }
+
+    // Left key (0x05): Inside Series Player -> tap top-left back button to exit back to Recommend Feed; disabled elsewhere
+    if (code == kKeyLeft) {
+        NSDictionary *st = [self inspectHongguoUIState];
+        BOOL open = [st[@"drawerOpen"] boolValue];
+        BOOL inSeries = [st[@"inSeries"] boolValue];
+        self.douyinInCommentMode = open;
+        self.hongguoInSeriesMode = inSeries;
+        self.lastCommentStateSyncTs = now;
+
+        if (open) {
+            msg = @"左 ← → 评论区防误触已忽略";
+            [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:YES];
+            return @{@"ok": @YES, @"ignored": @YES, @"action": msg};
+        }
+        if (inSeries || [st[@"hasTopLeftBackBtn"] boolValue]) {
+            CGPoint backPt = CGPointMake([st[@"topLeftBackX"] doubleValue], [st[@"topLeftBackY"] doubleValue]);
+            [hid tapAtLogicalPoint:backPt durationMs:50];
+            self.hongguoInSeriesMode = NO;
+            msg = @"左 ← → 点左上角退出系列";
+            [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:NO];
+            return @{@"ok": @YES, @"action": msg, @"inSeries": @NO};
+        }
+        msg = @"左 ← → 推荐流防误触已忽略";
+        [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:NO];
+        return @{@"ok": @YES, @"ignored": @YES, @"action": msg};
+    }
+
+    // Back key (0x0B): Layered exit/toggle
+    // 1) Comment drawer open -> close comments
+    // 2) Inside Series Player (or any subpage with top-left back) -> tap top-left back to exit to Recommend Feed
+    // 3) Recommend Feed -> open comments
+    if (code == kKeyBack) {
+        NSDictionary *st = [self inspectHongguoUIState];
+        BOOL open = [st[@"drawerOpen"] boolValue];
+        BOOL inSeries = [st[@"inSeries"] boolValue];
+        self.lastCommentStateSyncTs = now;
+
+        if (open) {
+            CGPoint closePt = [st[@"hasDrawerCloseBtn"] boolValue]
+                ? CGPointMake([st[@"drawerCloseX"] doubleValue], [st[@"drawerCloseY"] doubleValue])
+                : CGPointMake(w * 0.50, h * 0.18);
+            [hid tapAtLogicalPoint:closePt durationMs:50];
+            self.douyinInCommentMode = NO;
+            msg = @"返回 → 关闭评论区";
+        } else if (inSeries || [st[@"hasTopLeftBackBtn"] boolValue]) {
+            CGPoint backPt = CGPointMake([st[@"topLeftBackX"] doubleValue], [st[@"topLeftBackY"] doubleValue]);
+            [hid tapAtLogicalPoint:backPt durationMs:50];
+            self.hongguoInSeriesMode = NO;
+            self.douyinInCommentMode = NO;
+            msg = @"返回 → 点左上角退出系列";
+        } else {
+            CGPoint commentPt = CGPointMake([st[@"commentBtnX"] doubleValue], [st[@"commentBtnY"] doubleValue]);
+            [hid tapAtLogicalPoint:commentPt durationMs:50];
+            self.douyinInCommentMode = YES;
+            msg = @"返回 → 打开评论区";
+        }
+        [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:self.douyinInCommentMode];
+        return @{@"ok": @YES, @"action": msg, @"commentMode": @(self.douyinInCommentMode), @"inSeries": @(self.hongguoInSeriesMode)};
+    }
+
+    // Aux key (0x0A): Always toggle comments cleanly (both on Recommend Feed and inside Series Player!)
+    if (code == kKeyAux) {
+        NSDictionary *st = [self inspectHongguoUIState];
+        BOOL open = [st[@"drawerOpen"] boolValue];
+        self.hongguoInSeriesMode = [st[@"inSeries"] boolValue];
+        self.lastCommentStateSyncTs = now;
+
+        if (open) {
+            CGPoint closePt = [st[@"hasDrawerCloseBtn"] boolValue]
+                ? CGPointMake([st[@"drawerCloseX"] doubleValue], [st[@"drawerCloseY"] doubleValue])
+                : CGPointMake(w * 0.50, h * 0.18);
+            [hid tapAtLogicalPoint:closePt durationMs:50];
+            self.douyinInCommentMode = NO;
+            msg = @"快捷键 → 关闭评论区";
+        } else {
+            CGPoint commentPt = CGPointMake([st[@"commentBtnX"] doubleValue], [st[@"commentBtnY"] doubleValue]);
+            [hid tapAtLogicalPoint:commentPt durationMs:50];
+            self.douyinInCommentMode = YES;
+            msg = @"快捷键 → 打开评论区";
+        }
+        [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:self.douyinInCommentMode];
+        return @{@"ok": @YES, @"action": msg, @"commentMode": @(self.douyinInCommentMode)};
+    }
+
+    // YouTube key (0x0E): Far-reach backup Like (closes comments if open)
+    if (code == kKeyYouTube) {
+        NSDictionary *st = [self inspectHongguoUIState];
+        BOOL open = [st[@"drawerOpen"] boolValue];
+        self.lastCommentStateSyncTs = now;
+        if (open) {
+            CGPoint closePt = [st[@"hasDrawerCloseBtn"] boolValue]
+                ? CGPointMake([st[@"drawerCloseX"] doubleValue], [st[@"drawerCloseY"] doubleValue])
+                : CGPointMake(w * 0.50, h * 0.18);
+            [hid tapAtLogicalPoint:closePt durationMs:50];
+            self.douyinInCommentMode = NO;
+            msg = @"YouTube → 关闭评论区";
+        } else {
+            [hid doubleTapAtLogicalPoint:CGPointMake(w * 0.50, h * 0.48)];
+            msg = @"YouTube → 备用双击点赞";
+        }
+        [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:self.douyinInCommentMode];
+        return @{@"ok": @YES, @"action": msg};
+    }
+
+    // OK key (0x07): Expand topmost folded reply in comments (no-op if none); pause/play otherwise
+    if (code == kKeyOK) {
+        NSDictionary *st = [self inspectHongguoUIState];
+        BOOL open = [st[@"drawerOpen"] boolValue];
+        self.hongguoInSeriesMode = [st[@"inSeries"] boolValue];
+        self.lastCommentStateSyncTs = now;
+
+        if (open) {
+            self.douyinInCommentMode = YES;
+            self.cachedDrawerTopY = [st[@"drawerTopY"] doubleValue];
+            self.cachedInputBarTopY = [st[@"inputBarTopY"] doubleValue];
+            NSArray<NSDictionary *> *folded = st[@"foldedButtons"];
+            if (folded.count > 0) {
+                NSDictionary *target = folded.firstObject;
+                CGPoint pt = CGPointMake([target[@"center"][@"x"] doubleValue],
+                                         [target[@"center"][@"y"] doubleValue]);
+                [hid tapAtLogicalPoint:pt durationMs:50];
+                msg = [NSString stringWithFormat:@"OK → 展开「%@」", target[@"label"] ?: @"回复"];
+            } else {
+                msg = @"OK → 当前屏无折叠回复（已忽略）";
+            }
+        } else {
+            self.douyinInCommentMode = NO;
+            [hid tapAtLogicalPoint:CGPointMake(w * 0.50, h * 0.50) durationMs:50];
+            msg = @"OK → 暂停 / 播放";
+        }
+        [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:self.douyinInCommentMode];
+        return @{@"ok": @YES, @"action": msg, @"commentMode": @(self.douyinInCommentMode)};
+    }
+
+    // Up / Down (0x03 / 0x04): Scroll comments OR switch drama/episode
+    if (code == kKeyUp || code == kKeyDown) {
+        if (now - self.lastCommentStateSyncTs > 1.8) {
+            NSDictionary *st = [self inspectHongguoUIState];
+            self.douyinInCommentMode = [st[@"drawerOpen"] boolValue];
+            self.hongguoInSeriesMode = [st[@"inSeries"] boolValue];
+            if (self.douyinInCommentMode) {
+                self.cachedDrawerTopY = [st[@"drawerTopY"] doubleValue];
+                self.cachedInputBarTopY = [st[@"inputBarTopY"] doubleValue];
+            }
+            self.lastCommentStateSyncTs = now;
+        }
+
+        if (self.douyinInCommentMode) {
+            CGFloat topSafe = fmax(self.cachedDrawerTopY + 30.0, h * 0.46);
+            CGFloat bottomSafe = fmin(self.cachedInputBarTopY - 30.0, h * 0.86);
+            if (bottomSafe - topSafe < 140.0) {
+                topSafe = h * 0.46;
+                bottomSafe = h * 0.83;
+            }
+            CGFloat span = fmin(bottomSafe - topSafe - 12.0, h * cfg.remoteCommentScrollRatio);
+            CGFloat midY = (topSafe + bottomSafe) * 0.5;
+
+            if (code == kKeyDown) {
+                CGFloat startY = fmin(bottomSafe, midY + span * 0.5);
+                CGFloat endY = fmax(topSafe, midY - span * 0.5);
+                [hid swipeFromLogical:CGPointMake(w * 0.50, startY)
+                            toLogical:CGPointMake(w * 0.50, endY)
+                           durationMs:260
+                         stopMomentum:YES];
+                msg = @"下 ↓ → 评论区下翻";
+            } else {
+                CGFloat startY = fmax(topSafe + 24.0, midY - span * 0.45);
+                CGFloat endY = fmin(bottomSafe, startY + span * 0.90);
+                [hid swipeFromLogical:CGPointMake(w * 0.50, startY)
+                            toLogical:CGPointMake(w * 0.50, endY)
+                           durationMs:260
+                         stopMomentum:YES];
+                msg = @"上 ↑ → 评论区上翻";
+            }
+            self.lastCommentStateSyncTs = now;
+        } else {
+            NSInteger durMs = (NSInteger)llround(cfg.remoteSwipeDuration * 1000.0);
+            if (code == kKeyUp) {
+                [hid swipeFromLogical:CGPointMake(w * 0.50, h * 0.24)
+                            toLogical:CGPointMake(w * 0.50, h * 0.80)
+                           durationMs:durMs
+                         stopMomentum:NO];
+                msg = self.hongguoInSeriesMode ? @"上 ↑ → 上一集" : @"上 ↑ → 上一部短剧";
+            } else {
+                [hid swipeFromLogical:CGPointMake(w * 0.50, h * 0.78)
+                            toLogical:CGPointMake(w * 0.50, h * 0.22)
+                           durationMs:durMs
+                         stopMomentum:NO];
+                msg = self.hongguoInSeriesMode ? @"下 ↓ → 下一集" : @"下 ↓ → 下一部短剧";
+            }
+            self.lastCommentStateSyncTs = now;
+        }
+
+        [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:self.douyinInCommentMode];
+        return @{@"ok": @YES, @"action": msg, @"commentMode": @(self.douyinInCommentMode), @"inSeries": @(self.hongguoInSeriesMode)};
+    }
+
+    msg = [NSString stringWithFormat:@"未映射按键 0x%02X", code];
+    [self appendRemoteLogForKey:code action:msg app:@"红果短剧" commentMode:self.douyinInCommentMode];
+    return @{@"ok": @YES, @"unmapped": @YES, @"action": msg};
+}
+
 - (NSDictionary *)handleGeneralAppKeyCode:(uint8_t)code foregroundApp:(NSString *)fgApp config:(AiOSConfig *)cfg {
     AiOSHIDInput *hid = [AiOSHIDInput sharedInput];
     CGSize sz = hid.logicalScreenSize;
@@ -729,6 +1144,7 @@ static uint8_t const kKeyYouTube = 0x0E;
         @"statusText": statusText,
         @"foregroundApp": fg,
         @"douyinCommentMode": @(cMode),
+        @"hongguoSeriesMode": @(self.hongguoInSeriesMode),
         @"edgeMargin": @(cfg.remoteEdgeMargin),
         @"swipeDuration": @(cfg.remoteSwipeDuration),
         @"commentScrollRatio": @(cfg.remoteCommentScrollRatio),

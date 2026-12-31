@@ -19,6 +19,7 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
 @property (nonatomic, copy) NSString *peripheralName;
 @property (nonatomic, copy) NSString *foregroundApp;
 @property (nonatomic, assign) BOOL douyinCommentMode;
+@property (nonatomic, assign) BOOL hongguoSeriesMode;
 @property (nonatomic, assign) double edgeMargin;
 @property (nonatomic, assign) double swipeDuration;
 @property (nonatomic, assign) double commentScrollRatio;
@@ -53,11 +54,13 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
     self.remoteLogs = @[];
 
     self.keyMapRows = @[
-        @{@"key": @"抖音 · ↑ / ↓",      @"desc": @"视频态换视频 / 评论态上下翻评论"},
-        @{@"key": @"抖音 · ← / →",      @"desc": @"图文左右切图 / 评论态防误触禁用"},
-        @{@"key": @"抖音 · OK",          @"desc": @"视频态暂停 / 评论态展开折叠回复"},
-        @{@"key": @"抖音 · 返回 / 0x0A", @"desc": @"开关评论区 / 二级页退回视频页"},
-        @{@"key": @"抖音 · YouTube",     @"desc": @"备用双击点赞（评论态关评论区）"},
+        @{@"key": @"抖音/红果 · ↑ / ↓",  @"desc": @"刷视频切集 / 评论态上下翻评论"},
+        @{@"key": @"抖音 · ← / →",       @"desc": @"图文左右切图 / 评论态防误触"},
+        @{@"key": @"红果 · → / ←",       @"desc": @"推荐流左滑进系列 / 剧集内退回推荐"},
+        @{@"key": @"抖音/红果 · OK",     @"desc": @"视频态暂停 / 评论态展开折叠回复"},
+        @{@"key": @"抖音/红果 · 返回",    @"desc": @"红果剧集先退推荐 / 开关评论区"},
+        @{@"key": @"抖音/红果 · 0x0A",   @"desc": @"随时打开 / 关闭评论区"},
+        @{@"key": @"抖音/红果 · YouTube",@"desc": @"备用双击点赞（评论态关评论区）"},
         @{@"key": @"小说/其他 · ← / →",  @"desc": @"上一页 / 下一页（自动切换）"},
         @{@"key": @"全局 · 音量 / 静音",  @"desc": @"系统媒体音量 ±5% / 一键静音恢复"},
     ];
@@ -133,6 +136,7 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
                 : ([json[@"peripheralName"] isKindOfClass:[NSString class]] ? json[@"peripheralName"] : @"");
             strongSelf.foregroundApp = [json[@"foregroundApp"] isKindOfClass:[NSString class]] ? json[@"foregroundApp"] : @"";
             strongSelf.douyinCommentMode = [json[@"douyinCommentMode"] boolValue];
+            strongSelf.hongguoSeriesMode = [json[@"hongguoSeriesMode"] boolValue];
             if ([json[@"edgeMargin"] isKindOfClass:[NSNumber class]]) {
                 strongSelf.edgeMargin = [json[@"edgeMargin"] doubleValue];
             }
@@ -267,10 +271,14 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
     if ([self.foregroundApp isEqualToString:@"com.ss.iphone.ugc.Aweme"]) {
         return self.douyinCommentMode ? @"抖音 · 评论态" : @"抖音 · 视频态";
     }
+    if ([self.foregroundApp isEqualToString:@"com.phoenix.video"]) {
+        if (self.douyinCommentMode) return @"红果短剧 · 评论态";
+        return self.hongguoSeriesMode ? @"红果短剧 · 系列剧集" : @"红果短剧 · 推荐流";
+    }
     if (self.foregroundApp.length > 0) {
         return [NSString stringWithFormat:@"通用小说模式 (%@)", self.foregroundApp];
     }
-    return @"待命中（切去抖音或小说自动识别）";
+    return @"待命中（切去抖音/红果/小说自动识别）";
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

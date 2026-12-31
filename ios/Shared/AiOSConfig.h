@@ -2,7 +2,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-static NSString *const kAiOSVersion = @"0.5.2";
+static NSString *const kAiOSVersion = @"0.5.3";
 static uint16_t const kAiOSDefaultPort = 8765;
 static NSString *const kAiOSConfigPath = @"/var/mobile/Library/Preferences/com.aios.controller.json";
 static NSString *const kAiOSDaemonPidPath = @"/var/mobile/Library/Caches/com.aios.daemon.pid";
