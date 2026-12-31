@@ -72,7 +72,25 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
     [rc addTarget:self action:@selector(handlePullRefresh:) forControlEvents:UIControlEventValueChanged];
     self.refreshControl = rc;
 
+    __weak typeof(self) weakSelf = self;
+    [AiOSAppRemoteFallback shared].onLocalStateChanged = ^{
+        [weakSelf syncLocalBleStateAndReload];
+    };
+
     [self refreshState];
+}
+
+- (void)syncLocalBleStateAndReload {
+    AiOSAppRemoteFallback *bridge = [AiOSAppRemoteFallback shared];
+    self.remoteConnected = bridge.isFallbackConnected;
+    if (bridge.localPeripheralName.length > 0) {
+        self.peripheralName = bridge.localPeripheralName;
+    }
+    if (bridge.localStatusText.length > 0) {
+        self.statusText = bridge.localStatusText;
+    }
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:AiOSRemoteSectionStatus]
+                  withRowAnimation:UITableViewRowAnimationNone];
 }
 
 - (void)viewDidAppear:(BOOL)animated {
@@ -103,11 +121,16 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) return;
         if (json) {
+            AiOSAppRemoteFallback *bridge = [AiOSAppRemoteFallback shared];
             strongSelf.remoteEnabled = [json[@"enabled"] boolValue];
-            strongSelf.remoteConnected = [json[@"connected"] boolValue];
-            strongSelf.bleEngineMode = [json[@"bleEngineMode"] isKindOfClass:[NSString class]] ? json[@"bleEngineMode"] : @"daemon";
-            strongSelf.statusText = [json[@"statusText"] isKindOfClass:[NSString class]] ? json[@"statusText"] : @"";
-            strongSelf.peripheralName = [json[@"peripheralName"] isKindOfClass:[NSString class]] ? json[@"peripheralName"] : @"";
+            strongSelf.remoteConnected = bridge.isFallbackConnected;
+            strongSelf.bleEngineMode = [json[@"bleEngineMode"] isKindOfClass:[NSString class]] ? json[@"bleEngineMode"] : @"app_ble";
+            strongSelf.statusText = bridge.localStatusText.length > 0
+                ? bridge.localStatusText
+                : ([json[@"statusText"] isKindOfClass:[NSString class]] ? json[@"statusText"] : @"");
+            strongSelf.peripheralName = bridge.localPeripheralName.length > 0
+                ? bridge.localPeripheralName
+                : ([json[@"peripheralName"] isKindOfClass:[NSString class]] ? json[@"peripheralName"] : @"");
             strongSelf.foregroundApp = [json[@"foregroundApp"] isKindOfClass:[NSString class]] ? json[@"foregroundApp"] : @"";
             strongSelf.douyinCommentMode = [json[@"douyinCommentMode"] boolValue];
             if ([json[@"edgeMargin"] isKindOfClass:[NSNumber class]]) {
@@ -140,9 +163,7 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
     [cfg save];
     notify_post(kAiOSRemoteConfigDarwinName.UTF8String);
 
-    if (!sender.isOn) {
-        [[AiOSAppRemoteFallback shared] stopFallback];
-    }
+    [[AiOSAppRemoteFallback shared] applyConfigEnabled:sender.isOn];
     __weak typeof(self) weakSelf = self;
     [[AiOSAppRemoteFallback shared] postDaemonPath:@"/api/v1/remote/config"
                                               json:@{ @"enabled": @(sender.isOn) }
@@ -237,10 +258,9 @@ typedef NS_ENUM(NSInteger, AiOSRemoteSection) {
 
 - (NSString *)friendlyEngineLabel {
     if (!self.remoteEnabled || [self.bleEngineMode isEqualToString:@"disabled"]) return @"已关闭";
-    if ([self.bleEngineMode isEqualToString:@"daemon"]) return @"守护进程直连（免保活）";
-    if ([self.bleEngineMode isEqualToString:@"app_fallback"]) return @"App 保活模式";
-    if ([self.bleEngineMode isEqualToString:@"app_fallback_needed"]) return @"正在切入 App 保活…";
-    return self.bleEngineMode ?: @"-";
+    if ([self.bleEngineMode isEqualToString:@"app_ble"]) return @"App 静音保活 + 守护进程 AX";
+    if ([self.bleEngineMode isEqualToString:@"waiting_app"]) return @"正在激活蓝牙监听…";
+    return @"App 静音保活 + 守护进程 AX";
 }
 
 - (NSString *)friendlySceneLabel {

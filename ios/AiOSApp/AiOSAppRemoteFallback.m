@@ -6,6 +6,8 @@
 @interface AiOSAppRemoteFallback () <CBCentralManagerDelegate, CBPeripheralDelegate>
 @property (nonatomic, readwrite) BOOL isFallbackActive;
 @property (nonatomic, readwrite) BOOL isFallbackConnected;
+@property (nonatomic, readwrite, copy) NSString *localStatusText;
+@property (nonatomic, readwrite, copy) NSString *localPeripheralName;
 @property (nonatomic, strong, nullable) CBCentralManager *centralManager;
 @property (nonatomic, strong, nullable) CBPeripheral *remotePeripheral;
 @property (nonatomic, strong, nullable) AVAudioPlayer *silentPlayer;
@@ -30,7 +32,10 @@
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         cfg.timeoutIntervalForRequest = 3.0;
         cfg.timeoutIntervalForResource = 5.0;
+        cfg.waitsForConnectivity = NO;
         _session = [NSURLSession sessionWithConfiguration:cfg];
+        _localStatusText = @"正在初始化蓝牙遥控…";
+        _localPeripheralName = @"";
 
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(handleAudioInterruption:)
@@ -46,9 +51,26 @@
     return [NSURL URLWithString:urlStr];
 }
 
-#pragma mark - Daemon Loopback HTTP Helpers
+#pragma mark - Public Control
+
+- (void)applyConfigEnabled:(BOOL)enabled {
+    if (enabled) {
+        [self startFallbackIfNeeded];
+    } else {
+        [self stopFallback];
+    }
+}
 
 - (void)syncWithDaemonStatus:(nullable AiOSRemoteJSONCallback)completion {
+    AiOSConfig *cfg = [AiOSConfig sharedConfig];
+    [cfg reload];
+    [self applyConfigEnabled:cfg.remoteEnabled];
+
+    // Push latest BLE state to daemon so remote/status API always stays in sync
+    if (self.isFallbackActive) {
+        [self pushStatusToDaemon];
+    }
+
     NSURL *url = [self daemonURLForPath:@"/api/v1/remote/status"];
     NSURLSessionDataTask *task = [self.session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         (void)resp;
@@ -59,19 +81,11 @@
                 json = obj;
             }
         }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (json) {
-                BOOL enabled = [json[@"enabled"] boolValue];
-                NSString *mode = [json[@"bleEngineMode"] isKindOfClass:[NSString class]] ? json[@"bleEngineMode"] : @"";
-                BOOL needFallback = enabled && ([mode isEqualToString:@"app_fallback_needed"] || [mode isEqualToString:@"app_fallback"]);
-                if (needFallback) {
-                    [self startFallbackIfNeeded];
-                } else {
-                    [self stopFallback];
-                }
-            }
-            if (completion) completion(json);
-        });
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(json);
+            });
+        }
     }];
     [task resume];
 }
@@ -103,30 +117,55 @@
     [task resume];
 }
 
-- (void)reportFallbackStateConnected:(BOOL)connected name:(nullable NSString *)name status:(NSString *)status {
-    self.isFallbackConnected = connected;
+- (void)pushStatusToDaemon {
     NSMutableDictionary *payload = [@{
         @"active": @(self.isFallbackActive),
-        @"connected": @(connected),
-        @"statusText": status ?: @"",
+        @"connected": @(self.isFallbackConnected),
+        @"statusText": self.localStatusText ?: @"",
     } mutableCopy];
-    if (name.length > 0) payload[@"peripheralName"] = name;
+    if (self.localPeripheralName.length > 0) {
+        payload[@"peripheralName"] = self.localPeripheralName;
+    }
     [self postDaemonPath:@"/api/v1/remote/app-state" json:payload completion:nil];
 }
 
-#pragma mark - Fallback BLE + Silent Audio Keep-Alive
+- (void)updateStateConnected:(BOOL)connected name:(nullable NSString *)name status:(NSString *)status {
+    self.isFallbackConnected = connected;
+    if (name.length > 0) {
+        self.localPeripheralName = name;
+    } else if (!connected) {
+        self.localPeripheralName = @"";
+    }
+    self.localStatusText = status ?: @"";
+    [self pushStatusToDaemon];
+    if (self.onLocalStateChanged) {
+        dispatch_async(dispatch_get_main_queue(), self.onLocalStateChanged);
+    }
+}
+
+#pragma mark - BLE + Silent Audio Keep-Alive (Proven TrollRemote Engine)
 
 - (void)startFallbackIfNeeded {
-    if (self.isFallbackActive) return;
-    self.isFallbackActive = YES;
+    if (self.isFallbackActive) {
+        if (!self.silentPlayer || !self.silentPlayer.isPlaying) {
+            [self startSilentKeepAlive];
+        }
+        if (!self.isFallbackConnected && self.centralManager.state == CBManagerStatePoweredOn) {
+            [self connectPairedChromecastRemote];
+        }
+        return;
+    }
 
+    self.isFallbackActive = YES;
     [self startSilentKeepAlive];
-    [self reportFallbackStateConnected:NO name:nil status:@"App 后台保活模式：正在连接谷歌遥控器…"];
+    [self updateStateConnected:NO name:nil status:@"正在连接谷歌遥控器…"];
 
     if (!self.centralManager) {
         self.centralManager = [[CBCentralManager alloc] initWithDelegate:self queue:dispatch_get_main_queue()];
     } else if (self.centralManager.state == CBManagerStatePoweredOn) {
         [self connectPairedChromecastRemote];
+    } else {
+        [self updateStateConnected:NO name:nil status:@"请先打开手机蓝牙"];
     }
 
     [self.reconnectTimer invalidate];
@@ -151,25 +190,35 @@
     self.remotePeripheral = nil;
 
     [self stopSilentKeepAlive];
-    [self reportFallbackStateConnected:NO name:nil status:@""];
+    [self updateStateConnected:NO name:nil status:@"蓝牙遥控已关闭（省电模式）"];
 }
 
 - (void)triggerReconnectIfActive {
     if (!self.isFallbackActive) return;
-    if (self.centralManager.state == CBManagerStatePoweredOn) {
-        [self connectPairedChromecastRemote];
+    if (self.remotePeripheral && self.centralManager) {
+        [self.centralManager cancelPeripheralConnection:self.remotePeripheral];
+        self.remotePeripheral = nil;
     }
+    self.isFallbackConnected = NO;
+    [self updateStateConnected:NO name:nil status:@"正在重新扫描并订阅谷歌遥控器…"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        if (self.isFallbackActive && self.centralManager.state == CBManagerStatePoweredOn) {
+            [self connectPairedChromecastRemote];
+        }
+    });
 }
 
 - (void)reconnectTimerFired {
-    if (!self.isFallbackActive || self.isFallbackConnected) return;
-    if (self.centralManager.state == CBManagerStatePoweredOn) {
+    if (!self.isFallbackActive) return;
+    if (!self.silentPlayer || !self.silentPlayer.isPlaying) {
+        [self startSilentKeepAlive];
+    }
+    if (!self.isFallbackConnected && self.centralManager.state == CBManagerStatePoweredOn) {
         [self connectPairedChromecastRemote];
     }
 }
 
 - (void)startSilentKeepAlive {
-    if (self.silentPlayer) return;
     NSError *err = nil;
     AVAudioSession *session = [AVAudioSession sharedInstance];
     [session setCategory:AVAudioSessionCategoryPlayback
@@ -177,14 +226,18 @@
                    error:&err];
     [session setActive:YES error:&err];
 
-    NSData *wav = [self makeSilentWavWithDuration:2.0 sampleRate:8000];
-    AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:wav error:&err];
-    if (!player || err) return;
-    player.numberOfLoops = -1;
-    player.volume = 0.0f;
-    [player prepareToPlay];
-    [player play];
-    self.silentPlayer = player;
+    if (!self.silentPlayer) {
+        NSData *wav = [self makeSilentWavWithDuration:2.0 sampleRate:8000];
+        AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:wav error:&err];
+        if (!player || err) return;
+        player.numberOfLoops = -1;
+        player.volume = 0.0f;
+        [player prepareToPlay];
+        self.silentPlayer = player;
+    }
+    if (!self.silentPlayer.isPlaying) {
+        [self.silentPlayer play];
+    }
 }
 
 - (void)stopSilentKeepAlive {
@@ -199,12 +252,7 @@
     if (!self.isFallbackActive) return;
     NSUInteger type = [note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
     if (type == AVAudioSessionInterruptionTypeEnded) {
-        AVAudioSession *session = [AVAudioSession sharedInstance];
-        [session setCategory:AVAudioSessionCategoryPlayback
-                 withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                       error:nil];
-        [session setActive:YES error:nil];
-        [self.silentPlayer play];
+        [self startSilentKeepAlive];
     }
 }
 
@@ -244,7 +292,7 @@
     if (central.state == CBManagerStatePoweredOn) {
         [self connectPairedChromecastRemote];
     } else {
-        [self reportFallbackStateConnected:NO name:nil status:@"请先打开手机蓝牙"];
+        [self updateStateConnected:NO name:nil status:@"请先打开手机蓝牙"];
     }
 }
 
@@ -266,17 +314,18 @@
             return;
         }
     }
-    [self reportFallbackStateConnected:NO name:nil status:@"App 保活模式：等待 Chromecast Remote 连接（保持本 App 在后台）"];
+    [self updateStateConnected:NO name:nil status:@"未检测到已连接的 Chromecast Remote（请在系统蓝牙里先连接或按遥控器唤醒）"];
 }
 
 - (void)centralManager:(CBCentralManager *)central didConnectPeripheral:(CBPeripheral *)peripheral {
+    [self updateStateConnected:NO name:peripheral.name status:@"已连上遥控器，正在订阅按键通道…"];
     [peripheral discoverServices:@[[CBUUID UUIDWithString:@"1812"]]];
 }
 
 - (void)centralManager:(CBCentralManager *)central didDisconnectPeripheral:(CBPeripheral *)peripheral error:(NSError *)error {
     (void)error;
     if (!self.isFallbackActive) return;
-    [self reportFallbackStateConnected:NO name:nil status:@"遥控器已断开，等待自动重连…"];
+    [self updateStateConnected:NO name:nil status:@"遥控器已断开，等待自动重连…"];
     [central connectPeripheral:peripheral options:nil];
 }
 
@@ -293,9 +342,9 @@
         if ((c.properties & CBCharacteristicPropertyNotify) || (c.properties & CBCharacteristicPropertyIndicate)) {
             [peripheral setNotifyValue:YES forCharacteristic:c];
             NSString *pName = peripheral.name.length > 0 ? peripheral.name : @"Chromecast Remote";
-            [self reportFallbackStateConnected:YES
-                                          name:pName
-                                        status:[NSString stringWithFormat:@"运行中 · %@ 已连接（App 保活模式，请勿划掉本 App）", pName]];
+            [self updateStateConnected:YES
+                                  name:pName
+                                status:[NSString stringWithFormat:@"运行中 · %@ 已连接，可直接切去抖音或小说（请勿划掉 AiOS 后台）", pName]];
         }
     }
 }
@@ -307,7 +356,7 @@
     NSData *d = characteristic.value;
     if (!d || d.length == 0) return;
     uint8_t code = ((const uint8_t *)d.bytes)[0];
-    if (code == 0x00) return;
+    if (code == 0x00) return; // Key release
 
     [self postDaemonPath:@"/api/v1/remote/key"
                     json:@{ @"keyCode": @(code), @"source": @"app_ble" }

@@ -41,6 +41,11 @@ static NSString *const kAiOSActionEmergencyStop = @"AIOS_EMERGENCY_STOP";
     [self setupNotifications];
     [self registerDaemonNotificationBridge];
 
+    // Immediately activate App BLE + silent audio keep-alive if enabled in config
+    AiOSConfig *cfg = [AiOSConfig sharedConfig];
+    [cfg reload];
+    [[AiOSAppRemoteFallback shared] applyConfigEnabled:cfg.remoteEnabled];
+
     // Auto-ensure background daemon is running and matches current app version (auto-upgrades old daemon).
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [[AiOSDaemonLauncher sharedLauncher] ensureLatestDaemonRunningWithError:nil];

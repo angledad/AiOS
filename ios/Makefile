@@ -47,7 +47,6 @@ DAEMON_FRAMEWORKS := -framework Foundation \
 	-framework Security \
 	-framework UIKit \
 	-framework CoreGraphics \
-	-framework CoreBluetooth \
 	-framework ImageIO \
 	-framework IOSurface \
 	-framework QuartzCore \
