@@ -140,7 +140,7 @@ typedef void (*AiOS_AXSSetBool_t)(Boolean);
     return [self callObj:cls sel:@"systemWideElement"];
 }
 
-- (nullable id)resolveForegroundAppElement:(nullable NSArray **)outAllApps {
+- (nullable id)resolveForegroundAppElement:(NSArray *_Nullable *_Nullable)outAllApps {
     id sysWide = [self systemWideElement];
     if (!sysWide) return nil;
 
