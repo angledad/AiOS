@@ -1,17 +1,21 @@
-SDK := iphoneos
-SDK_PATH := $(shell xcrun --sdk $(SDK) --show-sdk-path)
-CC := xcrun --sdk $(SDK) clang
-LDID := $(shell which ldid || echo ldid)
+SDK ?= iphoneos
+SDK_PATH ?= $(shell xcrun --sdk $(SDK) --show-sdk-path)
+CC ?= xcrun --sdk $(SDK) clang
+LDID ?= $(shell which ldid || echo ldid)
 
 ARCH := arm64
 MIN_IOS := 16.0
+
+EXTRA_CFLAGS ?=
+EXTRA_LDFLAGS ?=
 
 COMMON_CFLAGS := -target $(ARCH)-apple-ios$(MIN_IOS) \
 	-isysroot $(SDK_PATH) \
 	-fobjc-arc \
 	-O2 \
 	-Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations -Wno-nullability-completeness \
-	-IShared
+	-IShared \
+	$(EXTRA_CFLAGS)
 
 BUILD_DIR := build
 APP_BUNDLE := $(BUILD_DIR)/Payload/AiOS.app
@@ -71,11 +75,11 @@ $(BUILD_DIR):
 	mkdir -p $(APP_BUNDLE)
 
 daemon: $(BUILD_DIR)
-	$(CC) $(COMMON_CFLAGS) -IAiOSDaemon $(DAEMON_SRCS) $(DAEMON_FRAMEWORKS) -o $(APP_BUNDLE)/aios-daemon
+	$(CC) $(COMMON_CFLAGS) -IAiOSDaemon $(DAEMON_SRCS) $(DAEMON_FRAMEWORKS) $(EXTRA_LDFLAGS) -o $(APP_BUNDLE)/aios-daemon
 	$(LDID) -Sentitlements/daemon.entitlements $(APP_BUNDLE)/aios-daemon
 
 app: $(BUILD_DIR)
-	$(CC) $(COMMON_CFLAGS) -IAiOSApp $(APP_SRCS) $(APP_FRAMEWORKS) -o $(APP_BUNDLE)/AiOS
+	$(CC) $(COMMON_CFLAGS) -IAiOSApp $(APP_SRCS) $(APP_FRAMEWORKS) $(EXTRA_LDFLAGS) -o $(APP_BUNDLE)/AiOS
 	$(LDID) -Sentitlements/app.entitlements $(APP_BUNDLE)/AiOS
 
 bundle: daemon app

@@ -12,44 +12,91 @@ on:
       - ".github/workflows/build-ios.yml"
   workflow_dispatch:
 
-env:
-  HOMEBREW_NO_AUTO_UPDATE: 1
-  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-
 concurrency:
   group: build-ios-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-tipa:
-    runs-on: macos-latest
+    # Fast Ubuntu Linux iOS cross-compiler (starts in ~2s vs 15m+ macOS arm64 queue)
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install ldid
+      - name: Install host runtime libs
         run: |
-          brew install ldid-procursus
-          ldid -V || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl xz-utils zip file python3 libtinfo6 || true
+          sudo apt-get install -y -qq libxml2 || sudo apt-get install -y -qq libxml2-16 || true
 
-      - name: Show Xcode & iOS SDK info
-        run: |
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
+      - name: Cache Linux iOS Toolchain & SDK
+        id: cache-ios-cross
+        uses: actions/cache@v4
+        with:
+          path: ~/ios-cross
+          key: ios-cross-v1-linux-x86_64
 
-      - name: Build AiOS.tipa
+      - name: Download Linux iOS Toolchain, iOS 16+ SDK & ldid
+        if: steps.cache-ios-cross.outputs.cache-hit != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          make -C ios clean tipa
+          mkdir -p "$HOME/ios-cross/toolchain" "$HOME/ios-cross/sdks" "$HOME/ios-cross/bin"
+
+          echo "=== Downloading L1ghtmann Linux iOS Toolchain ==="
+          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz" \
+            | tar -xJf - -C "$HOME/ios-cross/toolchain/"
+
+          echo "=== Downloading latest Theos iPhoneOS SDK ==="
+          SDK_URL=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+            "https://api.github.com/repos/theos/sdks/releases/latest" \
+            | python3 -c 'import sys, json; assets = json.load(sys.stdin)["assets"]; cands = [a["browser_download_url"] for a in assets if a["name"].startswith("iPhoneOS16") and a["name"].endswith(".sdk.tar.xz")] or [a["browser_download_url"] for a in assets if a["name"].startswith("iPhoneOS") and a["name"].endswith(".sdk.tar.xz")]; print(sorted(cands)[-1])')
+          echo "SDK URL: $SDK_URL"
+          curl -fsSL "$SDK_URL" | tar -xJf - -C "$HOME/ios-cross/sdks/"
+
+          echo "=== Downloading Procursus ldid (linux x86_64) ==="
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_linux_x86_64" \
+            -o "$HOME/ios-cross/bin/ldid"
+          chmod +x "$HOME/ios-cross/bin/ldid"
+
+      - name: Build AiOS.tipa (arm64 iOS 16+)
+        run: |
+          TOOLCHAIN_BIN="$(dirname "$(find "$HOME/ios-cross/toolchain" -type f -name clang | head -n 1)")"
+          SDK_DIR="$(find "$HOME/ios-cross/sdks" -maxdepth 2 -type d -name 'iPhoneOS*.sdk' | sort | tail -n 1)"
+          LDID_BIN="$HOME/ios-cross/bin/ldid"
+          if [ ! -x "$LDID_BIN" ] && [ -x "$TOOLCHAIN_BIN/ldid" ]; then
+            LDID_BIN="$TOOLCHAIN_BIN/ldid"
+          fi
+
+          echo "TOOLCHAIN_BIN=$TOOLCHAIN_BIN"
+          echo "SDK_DIR=$SDK_DIR"
+          echo "LDID_BIN=$LDID_BIN"
+          ls -la "$TOOLCHAIN_BIN" | head -n 30
+
+          export PATH="$TOOLCHAIN_BIN:$HOME/ios-cross/bin:$PATH"
+          LINKER_FLAGS=""
+          if [ -x "$TOOLCHAIN_BIN/ld64.lld" ]; then
+            LINKER_FLAGS="-fuse-ld=lld"
+          fi
+
+          make -C ios clean tipa \
+            CC="$TOOLCHAIN_BIN/clang" \
+            SDK_PATH="$SDK_DIR" \
+            LDID="$LDID_BIN" \
+            EXTRA_CFLAGS="-B$TOOLCHAIN_BIN" \
+            EXTRA_LDFLAGS="$LINKER_FLAGS"
 
       - name: Verify arm64 Mach-O binaries & entitlements
         run: |
+          LDID_BIN="$HOME/ios-cross/bin/ldid"
           file ios/build/Payload/AiOS.app/AiOS
           file ios/build/Payload/AiOS.app/aios-daemon
           echo "=== AiOS App Entitlements ==="
-          ldid -e ios/build/Payload/AiOS.app/AiOS | head -n 40
+          "$LDID_BIN" -e ios/build/Payload/AiOS.app/AiOS | head -n 40
           echo "=== AiOS Daemon Entitlements ==="
-          ldid -e ios/build/Payload/AiOS.app/aios-daemon | head -n 60
+          "$LDID_BIN" -e ios/build/Payload/AiOS.app/aios-daemon | head -n 60
           ls -lh ios/build/AiOS.tipa
 
       - name: Upload AiOS.tipa artifact
