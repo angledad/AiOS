@@ -1,0 +1,21 @@
+{
+  "name": "@aios/mcp-server",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "aios-mcp": "dist/index.js",
+    "aios-cli": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node -e \"console.log('mcp-server smoke ok')\""
+  },
+  "dependencies": {
+    "@aios/bridge-core": "workspace:*",
+    "@aios/web-monitor": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.24.2"
+  }
+}

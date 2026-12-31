@@ -1,0 +1,21 @@
+# Dependencies & builds
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# iOS build artifacts
+ios/build/
+ios/*.tipa
+ios/*.ipa
+*.dSYM/
+
+# Local secrets & runtime state
+.env
+.env.local
+.aios/
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,105 @@
+export type TransportKind = "wifi" | "usb";
+export type CoordSpace = "logical" | "normalized";
+
+export interface ScreenInfo {
+  pixelWidth: number;
+  pixelHeight: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  scale: number;
+}
+
+export interface DeviceStatus {
+  version: string;
+  pid: number;
+  uptimeSeconds: number;
+  deviceName: string;
+  model: string;
+  iosVersion: string;
+  screen: ScreenInfo;
+  batteryLevel: number;
+  locked: boolean;
+  passcodeEnabled: boolean;
+  foregroundApp: string;
+  foregroundSensitive: boolean;
+  paired: boolean;
+  pairedClientName: string;
+  guardrailsEnabled: boolean;
+  emergencyStopped: boolean;
+  transport?: TransportKind;
+  endpoint?: string;
+}
+
+export interface OcrBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface OcrItem {
+  id: number;
+  text: string;
+  confidence: number;
+  box: OcrBox;
+  center: { x: number; y: number };
+  normCenter: { x: number; y: number };
+}
+
+export interface ScreenshotResult {
+  ok: boolean;
+  mimeType: string;
+  imageBase64: string;
+  logicalWidth: number;
+  logicalHeight: number;
+  foregroundApp: string;
+  locked: boolean;
+  ocr: OcrItem[];
+}
+
+export interface AppInfo {
+  bundleId: string;
+  name: string;
+  type: string;
+  version: string;
+}
+
+export interface DiscoveredDevice {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  transport: TransportKind;
+  serialNumber?: string;
+  usbDeviceId?: number;
+}
+
+export interface ActionLogEntry {
+  id: string;
+  timestamp: number;
+  source: "mcp" | "web" | "system";
+  action: string;
+  detail: string;
+  status: "ok" | "blocked" | "pending" | "error";
+}
+
+export interface ApprovalRequest {
+  id: string;
+  createdAt: number;
+  action: string;
+  reason: string;
+  detail: string;
+  foregroundApp?: string;
+  status: "pending" | "approved" | "rejected" | "expired";
+}
+
+export interface BridgeConfigData {
+  host?: string;
+  port: number;
+  token?: string;
+  clientName: string;
+  preferTransport: "auto" | "wifi" | "usb";
+  guardrailsEnabled: boolean;
+  sensitiveApps: string[];
+  highRiskKeywords: string[];
+}

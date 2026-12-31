@@ -1,0 +1,56 @@
+name: Build AiOS TrollStore (.tipa)
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/build-ios.yml"
+  workflow_dispatch:
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+  build-tipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ldid
+        run: |
+          brew install ldid-procursus
+          ldid -V || true
+
+      - name: Show Xcode & iOS SDK info
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build AiOS.tipa
+        run: |
+          make -C ios clean tipa
+
+      - name: Verify arm64 Mach-O binaries & entitlements
+        run: |
+          file ios/build/Payload/AiOS.app/AiOS
+          file ios/build/Payload/AiOS.app/aios-daemon
+          echo "=== AiOS App Entitlements ==="
+          ldid -e ios/build/Payload/AiOS.app/AiOS | head -n 40
+          echo "=== AiOS Daemon Entitlements ==="
+          ldid -e ios/build/Payload/AiOS.app/aios-daemon | head -n 60
+          ls -lh ios/build/AiOS.tipa
+
+      - name: Upload AiOS.tipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AiOS-tipa
+          path: ios/build/AiOS.tipa
+          retention-days: 30

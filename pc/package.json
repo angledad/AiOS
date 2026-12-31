@@ -1,0 +1,17 @@
+{
+  "name": "aios-pc-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "monitor": "node packages/mcp-server/dist/cli.js monitor",
+    "mcp": "node packages/mcp-server/dist/index.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  }
+}
