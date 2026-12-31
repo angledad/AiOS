@@ -411,17 +411,32 @@
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)),
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        // Spawn new daemon with --wait-for-pid=<oldPid> so it binds the port right after we exit.
+        // Spawn new daemon with root persona + --replace-pid so it cleanly takes over after we exit.
         NSString *waitArg = [NSString stringWithFormat:@"--replace-pid=%d", getpid()];
         char *argv[] = {
             (char *)binPath.UTF8String,
             (char *)waitArg.UTF8String,
             NULL
         };
+        posix_spawnattr_t attr;
+        BOOL hasAttr = (posix_spawnattr_init(&attr) == 0);
+        if (hasAttr) {
+            const AiOSPrivateAPI *api = AiOSGetPrivateAPI();
+            if (api->set_persona_np && api->set_persona_uid_np && api->set_persona_gid_np) {
+                api->set_persona_np(&attr, 99, 1);
+                api->set_persona_uid_np(&attr, 0);
+                api->set_persona_gid_np(&attr, 0);
+            }
+        }
         extern char **environ;
         pid_t child = 0;
-        posix_spawn(&child, binPath.UTF8String, NULL, NULL, argv, environ);
-        usleep(80000);
+        int rc = posix_spawn(&child, binPath.UTF8String, NULL, hasAttr ? &attr : NULL, argv, environ);
+        if (hasAttr) posix_spawnattr_destroy(&attr);
+        if (rc != 0) {
+            // Fallback: launch AiOS companion app which auto-upgrades the daemon on startup.
+            [self openAppWithBundleId:@"com.aios.controller" name:nil error:nil];
+        }
+        usleep(120000);
         _exit(0);
     });
     return YES;

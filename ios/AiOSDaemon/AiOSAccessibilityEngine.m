@@ -152,6 +152,66 @@ typedef void (*AiOS_AXSSetBool_t)(Boolean);
         *outAllApps = apps;
     }
 
+    // 1. Prefer non-SpringBoard app from currentApplications list if available.
+    if ([apps isKindOfClass:[NSArray class]]) {
+        for (id a in apps) {
+            NSString *bid = [self callObj:a sel:@"bundleId"];
+            if ([bid isKindOfClass:[NSString class]] && bid.length > 0 && ![bid isEqualToString:@"com.apple.springboard"]) {
+                return a;
+            }
+        }
+    }
+
+    // 2. Hit-test the center of the display to grab the true foreground app window
+    //    (bypasses SpringBoard status bar overlay returning pid 32 on iOS 16).
+    NSInteger pxW = 0, pxH = 0;
+    CGFloat scale = 3.0;
+    AiOSGetDisplayMetrics(&pxW, &pxH, &scale);
+    CGFloat logW = pxW / scale;
+    CGFloat logH = pxH / scale;
+
+    Class axElemCls = NSClassFromString(@"AXElement");
+    Class axUiCls = NSClassFromString(@"AXUIElement");
+    SEL atSel = NSSelectorFromString(@"elementAtCoordinate:withVisualPadding:");
+    SEL uiAppAtSel = NSSelectorFromString(@"uiApplicationAtCoordinate:");
+    SEL wrapUiSel = NSSelectorFromString(@"elementWithUIElement:");
+
+    CGPoint probePoints[4] = {
+        CGPointMake(logW * 0.5, logH * 0.5),
+        CGPointMake(logW * 0.5, logH * 0.35),
+        CGPointMake(pxW * 0.5, pxH * 0.5),
+        CGPointMake(pxW * 0.5, pxH * 0.35),
+    };
+
+    for (int i = 0; i < 4; i++) {
+        if (axElemCls && [axElemCls respondsToSelector:atSel]) {
+            id (*atFn)(id, SEL, CGPoint, BOOL) = (id (*)(id, SEL, CGPoint, BOOL))objc_msgSend;
+            id hit = atFn(axElemCls, atSel, probePoints[i], NO);
+            if (hit) {
+                id hitApp = [self callObj:hit sel:@"application"];
+                NSString *bid = [self callObj:hitApp sel:@"bundleId"];
+                if (hitApp && [bid isKindOfClass:[NSString class]] && bid.length > 0 &&
+                    ![bid isEqualToString:@"com.apple.springboard"]) {
+                    return hitApp;
+                }
+            }
+        }
+        if (axUiCls && [axUiCls respondsToSelector:uiAppAtSel] && axElemCls && [axElemCls respondsToSelector:wrapUiSel]) {
+            id (*uiAppFn)(id, SEL, CGPoint) = (id (*)(id, SEL, CGPoint))objc_msgSend;
+            id uiApp = uiAppFn(axUiCls, uiAppAtSel, probePoints[i]);
+            if (uiApp) {
+                id (*wrapFn)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+                id wrapped = wrapFn(axElemCls, wrapUiSel, uiApp);
+                NSString *bid = [self callObj:wrapped sel:@"bundleId"];
+                if (wrapped && [bid isKindOfClass:[NSString class]] && bid.length > 0 &&
+                    ![bid isEqualToString:@"com.apple.springboard"]) {
+                    return wrapped;
+                }
+            }
+        }
+    }
+
+    // 3. Fall back to currentApplication (e.g., Home Screen / Lock Screen = SpringBoard).
     id cur = [self callObj:sysWide sel:@"currentApplication"];
     if (cur) return cur;
 

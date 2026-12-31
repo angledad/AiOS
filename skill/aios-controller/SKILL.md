@@ -14,12 +14,12 @@ Use this workflow whenever driving the user's iPhone via the `aios` MCP tools.
    - Call `iphone_wake` and politely ask the user to unlock their iPhone with Face ID / passcode (never ask for or store the passcode).
    - Wait until unlocked before issuing UI taps/swipes.
 
-## 2. Perceive → Act → Verify Loop
-1. Call `iphone_screenshot(annotated: true, ocr: true)` before acting on an unknown screen.
-2. **Prefer `iphone_tap_text`** whenever the target is a text button or menu label — it uses Apple's on-device Vision OCR for pixel-accurate center tapping.
-3. For icons or unlabeled elements, inspect the annotated screenshot and use `iphone_tap` with `coordSpace: "normalized"` (`0..1000`) or logical points.
-4. For Chinese or mixed-language text entry: tap the text field first, then call `iphone_type_text(text: "...", submit: true/false)`.
-5. Verify state transitions with a fresh `iphone_screenshot` after significant UI actions.
+## 2. Perceive → Act → Verify Loop (Native UI Tree First!)
+1. **Prefer `iphone_ui_tree`** first whenever driving native iOS/third-party apps — it reads the live iOS Accessibility Tree via `AXRuntime` in ~50ms with zero screenshot tokens, returning semantic roles (`button`, `switch`, `textfield`, `search`, `header`), icon labels, toggle states, and short element handles (`e1`, `e2`, ...).
+2. **Prefer `iphone_ax_action`** (`press`, `long_press`, `type`, `scroll_to_visible`) using `ref` (e.g., `"e5"`) or `query` to operate controls directly without guessing coordinates.
+3. For custom-drawn UIs with sparse accessibility nodes (games, canvas mini-programs, image galleries), fall back to `iphone_ocr` / `iphone_tap_text` or `iphone_screenshot(annotated: true, ocr: true)` + `iphone_tap`.
+4. For Chinese or mixed-language text entry: use `iphone_ax_action(action: "type", ref: "...", text: "...", submit: true)` or tap the field then call `iphone_type_text`.
+5. Verify state transitions with `iphone_ui_tree` (fast) or `iphone_screenshot` (visual) after significant UI actions.
 
 ## 3. Files, Data, Photos & Shortcuts (M2)
 - Use `iphone_fs_list` / `iphone_fs_read` / `iphone_fs_pull` to browse or pull any file to Windows (e.g., `/var/mobile/Media/...`).
